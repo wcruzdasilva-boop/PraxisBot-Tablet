@@ -4,4 +4,4 @@ Aplicativo companheiro (PWA) do **PraxisBot** para registro em sala de aula (cha
 
 - **Abrir no tablet:** https://wcruzdasilva-boop.github.io/PraxisBot-Tablet/
 - **Instalar como app no Android (Chrome):** abra o link acima → menu `⋮` → **Adicionar à tela inicial / Instalar aplicativo**.
-- **Build:** `22a24e53cd8f`
+- **Build:** `e1e9756a8a5e`

@@ -24,6 +24,7 @@
         'ARTE',
         'BIOLOGIA',
         'EDUCACAO FISICA',
+        'ELETIVA',
         'FILOSOFIA',
         'FISICA',
         'GEOGRAFIA',
@@ -37,6 +38,11 @@
         'SOCIOLOGIA',
         'IDENTIDADE E PROTAGONISMO',
         'EDUCACAO DIGITAL',
+        'APROFUNDAMENTO IF - CNS - I',
+        'APROFUNDAMENTO IF - CNS - II',
+        'APROFUNDAMENTO IF - ETT - I',
+        'APROFUNDAMENTO IF - ETT - II',
+        'APROFUNDAMENTO IF - SEA - I',
         'APROFUNDAMENTO IF - SEA - II'
     ]);
     const STATUS_FREQUENCIA = new Set(['P', 'F', 'FJ', 'FA', 'FE', 'FG', 'FT', 'FAT']);
