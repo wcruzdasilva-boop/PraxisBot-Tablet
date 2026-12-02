@@ -611,8 +611,22 @@
             $('ia-campos-qtd').classList.add('is-hidden');
         });
 
+        function iaBloqueadaPorPromocao() {
+            const st = state.contexto?.statusPc;
+            if (!st || st.licencaStatus === 'ativo') return false;
+            const promoModel = global.SiaepPromoFimDeAnoModel;
+            if (st.licencaPromocaoFimDeAno) return true;
+            return Boolean(promoModel && st.licencaStatus === 'teste' && promoModel.promocaoAtiva());
+        }
+
         $('ia-gerar-btn').addEventListener('click', async () => {
             if (f3.ia.carregando) return;
+            if (iaBloqueadaPorPromocao()) {
+                const msg = global.SiaepPromoFimDeAnoModel?.MENSAGEM_IA_BLOQUEADA
+                    || 'A geração de aulas por IA não está incluída na promoção de fim de ano (02/12 a 31/12/2026). Adquira sua licença anual para liberar a IA.';
+                $('ia-status').textContent = msg;
+                return mostrarToast(msg, true);
+            }
             if (!navigator.onLine) return mostrarToast('A geração por IA exige conexão com a internet.', true);
             f3.ia.carregando = true;
             $('ia-gerar-btn').disabled = true;

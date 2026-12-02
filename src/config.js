@@ -5,7 +5,7 @@
     'use strict';
 
     global.PraxisTabletConfig = Object.freeze({
-        VERSAO: '0.3.5',
+        VERSAO: '0.3.6',
         URL_CONTAS: 'https://agptohtjasswuzffzpmh.supabase.co',
         CHAVE_ANON_CONTAS: 'sb_publishable_Rjr9Y8E7rq1hIYDiZDfJZg_opNnQcf8',
         INTERVALO_SYNC_MS: 25 * 1000,
