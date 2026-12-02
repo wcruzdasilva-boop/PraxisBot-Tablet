@@ -374,17 +374,27 @@
               <button id="aulas-ia-close" class="icon-btn" type="button" aria-label="Fechar gerador IA">✕</button>
             </div>
             <div id="aulas-ia-no-key" class="alert alert-warning is-hidden">
-              Nenhuma chave da API Gemini salva neste tablet. Configure em <strong>Ajustes → Inteligência artificial</strong> (fica salva apenas no tablet).
+              <div>
+                <strong>Chave da IA não configurada.</strong> Crie gratuitamente no Google AI Studio e cole em <strong>Ajustes → Inteligência artificial</strong>.
+              </div>
+              <div class="row-actions" style="margin-top: 8px;">
+                <a class="btn btn-primary btn-sm" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Abrir Google AI Studio</a>
+                <button id="aulas-ia-go-settings" class="btn btn-secondary btn-sm" type="button">Configurar chave em Ajustes</button>
+              </div>
             </div>
             <div class="form-grid-2">
               <label class="field">
                 <span>Tema central / competência</span>
                 <input id="ia-tema" type="text" placeholder="Ex.: Leis de Newton e aplicações no cotidiano" />
               </label>
-              <div class="segmented" role="tablist">
-                <button id="ia-modo-qtd" class="segmented-btn is-active" type="button">Quantidade fixa</button>
-                <button id="ia-modo-periodo" class="segmented-btn" type="button">Período letivo</button>
-              </div>
+              <label class="field">
+                <span>Modelo de IA</span>
+                <select id="ia-modelo"></select>
+              </label>
+            </div>
+            <div class="segmented" role="tablist" style="margin-top: 10px;">
+              <button id="ia-modo-qtd" class="segmented-btn is-active" type="button">Quantidade fixa</button>
+              <button id="ia-modo-periodo" class="segmented-btn" type="button">Período letivo</button>
             </div>
             <div id="ia-campos-qtd" class="form-grid-4">
               <label class="field">
@@ -708,18 +718,32 @@
 
           <article class="card">
             <p class="eyebrow">INTELIGÊNCIA ARTIFICIAL (LOCAL)</p>
-            <h2>Chave da API Gemini</h2>
+            <h2>Chave e modelo do Gemini</h2>
             <p class="muted-text">
-              Usada apenas para gerar planos de aula na aba Aulas. A chave fica guardada <strong>somente neste tablet</strong> e nunca é enviada para o servidor de sincronização.
+              Usada para gerar planos de aula na aba Aulas. A chave fica guardada <strong>somente neste tablet</strong> e nunca é enviada para a nuvem.
             </p>
+            <div class="ai-guide-box">
+              <strong>Como criar sua chave gratuita (3 passos):</strong>
+              <ol>
+                <li>Toque em <strong>Abrir Google AI Studio</strong> e entre com sua conta Google.</li>
+                <li>Clique em <strong>Criar chave de API</strong> (Create API key) e copie o código.</li>
+                <li>Cole abaixo e toque em <strong>Salvar e testar</strong>.</li>
+              </ol>
+              <a class="btn btn-secondary btn-sm" id="cfg-ia-aistudio" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Abrir Google AI Studio (criar chave gratuita)</a>
+            </div>
             <div class="stack-sm">
               <label class="field">
                 <span>Chave da API Gemini (Google AI Studio)</span>
                 <input id="cfg-ia-token" type="password" autocomplete="off" placeholder="AIza..." />
               </label>
+              <label class="field">
+                <span>Modelo de IA</span>
+                <select id="cfg-ia-model"></select>
+              </label>
               <p class="muted-text" id="cfg-ia-status">Nenhuma chave salva neste tablet.</p>
               <div class="row-actions">
-                <button id="cfg-ia-save" class="btn btn-primary btn-sm" type="button">Salvar chave no tablet</button>
+                <button id="cfg-ia-save" class="btn btn-primary btn-sm" type="button">Salvar e testar chave</button>
+                <button id="cfg-ia-refresh-models" class="btn btn-secondary btn-sm is-hidden" type="button">Atualizar modelos</button>
                 <button id="cfg-ia-remove" class="btn btn-danger btn-sm is-hidden" type="button">Remover chave</button>
               </div>
             </div>
@@ -796,6 +820,7 @@
   <script src="./vendor/schedule-calendar-model.js"></script>
   <script src="./vendor/previsao-datas-model.js"></script>
   <script src="./vendor/academic-report-model.js"></script>
+  <script src="./vendor/ai-models-model.js"></script>
 
   <!-- Módulos do PraxisBot Tablet -->
   <script src="./src/config.js"></script>

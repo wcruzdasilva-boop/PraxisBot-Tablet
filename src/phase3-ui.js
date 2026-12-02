@@ -7,6 +7,8 @@
     'use strict';
 
     const CHAVE_IA_LOCAL = 'ia_token_local';
+    const MODELO_IA_LOCAL = 'ia_modelo_local';
+    const MODELOS_IA_LOCAL = 'ia_modelos_lista_local';
 
     function iniciarFase3({
         $,
@@ -57,8 +59,11 @@
             },
             ia: {
                 token: '',
+                modelo: global.SiaepAiModelsModel?.MODELO_PADRAO || 'gemini-2.5-flash',
+                modelos: global.SiaepAiModelsModel?.mesclarCatalogo() || [],
                 modo: 'qtd',
                 carregando: false,
+                testando: false,
                 resultado: null
             },
             diario: {
@@ -70,17 +75,48 @@
             }
         };
 
+        const aiModels = global.SiaepAiModelsModel || null;
+
+        function preencherSeletoresModeloIa() {
+            const atual = aiModels ? aiModels.normalizarModelo(f3.ia.modelo) : (f3.ia.modelo || 'gemini-2.5-flash');
+            const lista = aiModels
+                ? aiModels.mesclarCatalogo(f3.ia.modelos, atual)
+                : [{ id: atual, nome: 'Gemini 2.5 Flash', descricao: '' }];
+            ['cfg-ia-model', 'ia-modelo'].forEach(id => {
+                const select = $(id);
+                if (!select) return;
+                select.replaceChildren();
+                lista.forEach(item => {
+                    select.append(el('option', {
+                        value: item.id,
+                        text: aiModels ? aiModels.rotuloModelo(item) : item.nome
+                    }));
+                });
+                select.value = atual;
+            });
+        }
+
         async function carregarChaveIa() {
             f3.ia.token = String((await db.lerKv(CHAVE_IA_LOCAL, '')) || '');
+            const modeloSalvo = await db.lerKv(MODELO_IA_LOCAL, '');
+            f3.ia.modelo = aiModels ? aiModels.normalizarModelo(modeloSalvo) : (modeloSalvo || 'gemini-2.5-flash');
+            const listaSalva = await db.lerKv(MODELOS_IA_LOCAL, null);
+            f3.ia.modelos = aiModels ? aiModels.mesclarCatalogo(listaSalva, f3.ia.modelo) : [];
             atualizarUiChaveIa();
         }
 
-        function atualizarUiChaveIa() {
+        function atualizarUiChaveIa(mensagemPersonalizada = '') {
             const tem = Boolean(f3.ia.token);
             const status = $('cfg-ia-status');
-            if (status) status.textContent = tem ? 'Chave Gemini salva neste tablet (nunca sai para a nuvem).' : 'Nenhuma chave salva neste tablet.';
+            if (status) {
+                status.textContent = mensagemPersonalizada || (tem
+                    ? `Chave Gemini salva neste tablet (modelo: ${f3.ia.modelo}). Nunca sai para a nuvem.`
+                    : 'Nenhuma chave salva neste tablet.');
+            }
             $('cfg-ia-remove')?.classList.toggle('is-hidden', !tem);
+            $('cfg-ia-refresh-models')?.classList.toggle('is-hidden', !tem);
             $('aulas-ia-no-key')?.classList.toggle('is-hidden', tem);
+            preencherSeletoresModeloIa();
         }
 
         function sincronizarPadroesComDiario() {
@@ -467,14 +503,82 @@
         $('notas-save-run').addEventListener('click', () => salvarNotas(true));
 
         // ---- 4. Gerador de aulas por IA (Gemini — na aba Aulas + chave em Ajustes) ----
-        $('cfg-ia-save').addEventListener('click', async () => {
-            const chave = String($('cfg-ia-token').value || '').trim();
-            if (!chave) return mostrarToast('Digite sua chave da API Gemini.', true);
-            f3.ia.token = chave;
-            await db.gravarKv(CHAVE_IA_LOCAL, chave);
-            $('cfg-ia-token').value = '';
+        async function atualizarModelosComChave(chave) {
+            if (!navigator.onLine || typeof gemini.listarModelos !== 'function') return null;
+            const encontrados = await gemini.listarModelos({ token: chave });
+            if (Array.isArray(encontrados) && encontrados.length) {
+                f3.ia.modelos = encontrados;
+                await db.gravarKv(MODELOS_IA_LOCAL, encontrados);
+                if (!encontrados.some(item => item.id === f3.ia.modelo)) {
+                    f3.ia.modelo = encontrados[0].id;
+                    await db.gravarKv(MODELO_IA_LOCAL, f3.ia.modelo);
+                }
+            }
+            return encontrados;
+        }
+
+        async function definirModeloIa(novoModelo) {
+            f3.ia.modelo = aiModels ? aiModels.normalizarModelo(novoModelo) : (novoModelo || 'gemini-2.5-flash');
+            await db.gravarKv(MODELO_IA_LOCAL, f3.ia.modelo);
             atualizarUiChaveIa();
-            mostrarToast('Chave Gemini salva localmente neste tablet.');
+        }
+
+        $('cfg-ia-model')?.addEventListener('change', ev => definirModeloIa(ev.target.value));
+        $('ia-modelo')?.addEventListener('change', ev => definirModeloIa(ev.target.value));
+        $('aulas-ia-go-settings')?.addEventListener('click', () => trocarAba('ajustes'));
+
+        $('cfg-ia-save').addEventListener('click', async () => {
+            const digitada = String($('cfg-ia-token').value || '').trim();
+            const chave = digitada || f3.ia.token;
+            if (!chave) return mostrarToast('Digite sua chave da API Gemini.', true);
+            const modeloEscolhido = $('cfg-ia-model')?.value || f3.ia.modelo;
+            f3.ia.token = chave;
+            f3.ia.modelo = aiModels ? aiModels.normalizarModelo(modeloEscolhido) : modeloEscolhido;
+            await db.gravarKv(CHAVE_IA_LOCAL, chave);
+            await db.gravarKv(MODELO_IA_LOCAL, f3.ia.modelo);
+            $('cfg-ia-token').value = '';
+            const botao = $('cfg-ia-save');
+            if (botao) {
+                botao.disabled = true;
+                botao.textContent = 'Testando chave…';
+            }
+            try {
+                if (navigator.onLine) {
+                    const encontrados = await atualizarModelosComChave(chave);
+                    const total = encontrados?.length || f3.ia.modelos.length;
+                    atualizarUiChaveIa(`Chave válida! ${total} modelo(s) disponíveis neste tablet.`);
+                    mostrarToast(`Chave Gemini salva e validada (${total} modelos disponíveis).`);
+                } else {
+                    atualizarUiChaveIa();
+                    mostrarToast('Chave Gemini salva localmente (será testada quando houver internet).');
+                }
+            } catch (erro) {
+                atualizarUiChaveIa(`Chave salva, mas o teste falhou: ${erro.message}`);
+                mostrarToast(erro.message || 'Chave salva, mas falhou ao testar.', true);
+            } finally {
+                if (botao) {
+                    botao.disabled = false;
+                    botao.textContent = 'Salvar e testar chave';
+                }
+            }
+        });
+        $('cfg-ia-refresh-models')?.addEventListener('click', async () => {
+            if (!f3.ia.token) return mostrarToast('Salve sua chave da API Gemini primeiro.', true);
+            if (!navigator.onLine) return mostrarToast('Conectar à internet é necessário para consultar os modelos.', true);
+            const botao = $('cfg-ia-refresh-models');
+            botao.disabled = true;
+            botao.textContent = 'Consultando…';
+            try {
+                const encontrados = await atualizarModelosComChave(f3.ia.token);
+                const total = encontrados?.length || 0;
+                atualizarUiChaveIa(`Lista atualizada: ${total} modelo(s) disponíveis.`);
+                mostrarToast(`${total} modelo(s) Gemini carregado(s) da sua conta.`);
+            } catch (erro) {
+                mostrarToast(erro.message || 'Não foi possível consultar os modelos.', true);
+            } finally {
+                botao.disabled = false;
+                botao.textContent = 'Atualizar modelos';
+            }
         });
         $('cfg-ia-remove').addEventListener('click', async () => {
             if (!window.confirm('Remover a chave da API Gemini deste tablet?')) return;
@@ -518,6 +622,7 @@
             try {
                 const payload = {
                     token: f3.ia.token,
+                    modelo: $('ia-modelo')?.value || f3.ia.modelo,
                     disciplina: state.aulas.disciplina,
                     tema: $('ia-tema').value,
                     prompt: $('ia-diretrizes').value,

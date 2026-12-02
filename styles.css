@@ -459,6 +459,20 @@ button { cursor: pointer; }
 
 .report-badges { display: flex; flex-wrap: wrap; gap: 6px; }
 
+.ai-guide-box {
+  margin: 12px 0 14px;
+  padding: 12px 14px;
+  border: 1px solid #bfe3da;
+  border-radius: 12px;
+  background: var(--primary-soft);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.ai-guide-box strong { color: var(--primary-dark); }
+.ai-guide-box ol { margin: 8px 0 10px; padding-left: 18px; display: grid; gap: 4px; color: #344054; }
+.ai-guide-box a.btn { text-decoration: none; }
+
 @media (max-width: 1060px) {
   .form-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .hoje-layout { grid-template-columns: 1fr; }

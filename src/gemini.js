@@ -1,11 +1,31 @@
 // Gerador de planos de aula por IA (Gemini) para o PraxisBot Tablet.
-// Reaproveita o mesmo contrato de prompt e retentativas de src/nucleo/background.js.
+// Reaproveita o mesmo contrato de prompt, modelos e retentativas de src/nucleo/background.js.
 // A chave da API Gemini fica guardada apenas neste tablet (nunca é sincronizada na nuvem).
 (function (global) {
     'use strict';
 
     const MODELO_PADRAO = 'gemini-2.5-flash';
     const MAX_TENTATIVAS = 3;
+
+    function obterModeloCatalogo() {
+        return global.SiaepAiModelsModel || null;
+    }
+
+    function normalizarModelo(modelo) {
+        const catalogo = obterModeloCatalogo();
+        if (catalogo?.normalizarModelo) return catalogo.normalizarModelo(modelo);
+        const limpo = String(modelo || '').replace(/^models\//i, '').trim().toLowerCase();
+        return /^gemini-[a-z0-9._-]{1,72}$/i.test(limpo) ? limpo : MODELO_PADRAO;
+    }
+
+    function traduzirErro(status, detalhe = '') {
+        const catalogo = obterModeloCatalogo();
+        if (catalogo?.traduzirErroGemini) return catalogo.traduzirErroGemini(status, detalhe);
+        if (status === 400 || status === 401 || status === 403) {
+            return 'Chave da API Gemini recusada. Confira a chave configurada.';
+        }
+        return detalhe || `A API Gemini respondeu HTTP ${status}.`;
+    }
 
     function montarPrompt(payload = {}) {
         const usaPeriodoLetivo = Boolean(payload.dataInicio && payload.dataFim);
@@ -62,8 +82,26 @@ Exemplo de estrutura exigida:
         return normalizadas;
     }
 
+    async function listarModelos({ token, buscar = (...a) => global.fetch(...a) }) {
+        const chave = String(token || '').trim();
+        if (!chave) throw new Error('Informe sua chave da API Gemini antes de testar.');
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(chave)}`;
+        const resposta = await buscar(endpoint, { method: 'GET' });
+        if (!resposta.ok) {
+            const erro = new Error(traduzirErro(resposta.status));
+            erro.status = resposta.status;
+            throw erro;
+        }
+        const dados = await resposta.json();
+        const catalogo = obterModeloCatalogo();
+        return catalogo?.filtrarModelosDisponiveis
+            ? catalogo.filtrarModelosDisponiveis(dados)
+            : [];
+    }
+
     async function gerarAulas({
         token,
+        modelo = MODELO_PADRAO,
         disciplina = '',
         tema = '',
         prompt = '',
@@ -79,8 +117,9 @@ Exemplo de estrutura exigida:
         if (!String(tema || '').trim()) throw new Error('Informe o tema central para a IA gerar as aulas.');
 
         const usaPeriodo = Boolean(dataInicio && dataFim);
+        const modeloFinal = normalizarModelo(modelo);
         const promptEstruturado = montarPrompt({ disciplina, tema, prompt, dataInicio, dataFim, aulasSemana, qtd });
-        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${MODELO_PADRAO}:generateContent?key=${encodeURIComponent(chave)}`;
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modeloFinal)}:generateContent?key=${encodeURIComponent(chave)}`;
         const corpo = {
             contents: [{ parts: [{ text: promptEstruturado }] }],
             generationConfig: {
@@ -98,9 +137,7 @@ Exemplo de estrutura exigida:
                     body: JSON.stringify(corpo)
                 });
                 if (!tent.ok) {
-                    const erroHttp = new Error(tent.status === 400 || tent.status === 403
-                        ? 'Chave da API Gemini recusada. Confira a chave configurada.'
-                        : `A API Gemini respondeu HTTP ${tent.status}.`);
+                    const erroHttp = new Error(traduzirErro(tent.status));
                     erroHttp.status = tent.status;
                     throw erroHttp;
                 }
@@ -115,7 +152,14 @@ Exemplo de estrutura exigida:
         return extrairAulasDaResposta(await resposta.json());
     }
 
-    const modulo = Object.freeze({ MODELO_PADRAO, montarPrompt, extrairAulasDaResposta, gerarAulas });
+    const modulo = Object.freeze({
+        MODELO_PADRAO,
+        normalizarModelo,
+        montarPrompt,
+        extrairAulasDaResposta,
+        listarModelos,
+        gerarAulas
+    });
     global.PraxisTabletGemini = modulo;
     if (typeof module !== 'undefined' && module.exports) module.exports = modulo;
 })(globalThis);
