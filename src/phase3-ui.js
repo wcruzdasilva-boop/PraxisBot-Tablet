@@ -49,6 +49,7 @@
             notas: {
                 filaId: '',
                 turmaId: '',
+                turmaRotuloOriginal: '',
                 disciplina: '',
                 periodo: '1º PERIODO',
                 nome: '',
@@ -130,7 +131,7 @@
             if (!f3.avaliacoes.feriados && dbBase.calendario?.length) {
                 f3.avaliacoes.feriados = domain.feriadosTextoDoCalendario(dbBase.calendario);
             }
-            if (!f3.notas.turmaId) selecionarTurmaNotas(turmas[0].id);
+            if (!f3.notas.turmaId && !f3.notas.filaId) selecionarTurmaNotas(turmas[0].id);
             if (!f3.diario.turmaId) {
                 f3.diario.turmaId = turmas[0].id;
                 const discs = domain.disciplinasDaTurma(dbBase, turmas[0].id, queueModel);
@@ -326,12 +327,14 @@
             const fila = registro.fila;
             const dbBase = diarioBase();
             const turmas = domain.obterTurmas(dbBase);
-            const turma = turmas.find(t => t.rotulo === fila.turmas?.[0]) || turmas[0] || null;
+            const alvoRotulo = fila.turmas?.[0] || '';
+            const turma = domain.encontrarTurmaPorRotulo(turmas, alvoRotulo);
             const alunos = turma ? domain.alunosDaTurma(dbBase, turma.id, queueModel) : [];
             const lido = domain.lerMatrizNotas(fila.matrizTexto, alunos, 2);
             f3.notas = {
                 filaId: fila.id,
                 turmaId: turma?.id || '',
+                turmaRotuloOriginal: alvoRotulo,
                 disciplina: fila.configuracao?.disciplina || '',
                 periodo: fila.configuracao?.periodo || '1º PERIODO',
                 nome: fila.nome || '',
@@ -342,6 +345,20 @@
             };
             f3.subabaAval = 'notas';
             trocarAba('avaliacoes');
+        }
+
+        function notasTemAlteracoesNaoSalvas() {
+            if (!f3.notas.filaId) return false;
+            const existente = state.filas.find(r => r.filaId === f3.notas.filaId)?.fila;
+            if (!existente) return false;
+            const atual = montarFilaNotas();
+            return (
+                String(atual.nome || '').trim() !== String(existente.nome || '').trim()
+                || String(atual.configuracao?.disciplina || '') !== String(existente.configuracao?.disciplina || '')
+                || String(atual.configuracao?.periodo || '') !== String(existente.configuracao?.periodo || '')
+                || Boolean(atual.configuracao?.tentarNovamente) !== Boolean(existente.configuracao?.tentarNovamente)
+                || String(atual.matrizTexto || '').trim() !== String(existente.matrizTexto || '').trim()
+            );
         }
 
         function montarFilaNotas() {
@@ -383,11 +400,19 @@
         function renderizarNotas() {
             const dbBase = diarioBase();
             const turmas = domain.obterTurmas(dbBase);
-            $('notas-heading').textContent = f3.notas.filaId ? 'Editando fila de Notas' : 'Nova fila de Notas';
+            const existente = f3.notas.filaId ? state.filas.find(r => r.filaId === f3.notas.filaId)?.fila : null;
+            $('notas-heading').textContent = f3.notas.filaId
+                ? `Editando: ${existente?.nome || f3.notas.nome || 'fila de Notas'}`
+                : 'Nova fila de Notas';
 
             const selTurma = $('notas-turma');
             selTurma.replaceChildren();
-            if (!turmas.length) selTurma.append(el('option', { value: '', text: 'Sincronize o Diário no PC primeiro' }));
+            if (!turmas.length && !(f3.notas.filaId && f3.notas.turmaRotuloOriginal)) {
+                selTurma.append(el('option', { value: '', text: 'Sincronize o Diário no PC primeiro' }));
+            }
+            if (f3.notas.filaId && !f3.notas.turmaId && f3.notas.turmaRotuloOriginal) {
+                selTurma.append(el('option', { value: '', text: f3.notas.turmaRotuloOriginal }));
+            }
             for (const t of turmas) selTurma.append(el('option', { value: t.id, text: catModel.criarRotuloCompacto(t) }));
             selTurma.value = f3.notas.turmaId;
 
@@ -535,7 +560,30 @@
             atualizarContadoresEValidacaoNotas();
         }
 
-        $('notas-turma').addEventListener('change', ev => { selecionarTurmaNotas(ev.target.value); renderizarNotas(); });
+        $('notas-turma').addEventListener('change', ev => {
+            const novaTurmaId = ev.target.value;
+            const existente = f3.notas.filaId ? state.filas.find(r => r.filaId === f3.notas.filaId)?.fila : null;
+            const decisao = domain.avaliarMudancaTurmaEditor({
+                filaIdAtual: f3.notas.filaId,
+                turmaIdAtual: f3.notas.turmaId,
+                novaTurmaId,
+                nomeAtual: existente?.nome || f3.notas.nome,
+                alterado: notasTemAlteracoesNaoSalvas()
+            });
+            if (decisao.pedirConfirmacao && !window.confirm(decisao.mensagemConfirmacao)) {
+                ev.target.value = f3.notas.turmaId;
+                return;
+            }
+            if (decisao.desvincularFila) {
+                f3.notas.filaId = '';
+                f3.notas.turmaRotuloOriginal = '';
+            }
+            selecionarTurmaNotas(novaTurmaId);
+            renderizarNotas();
+            if (decisao.desvincularFila) {
+                mostrarToast(`Nova fila iniciada para a turma selecionada. A fila “${decisao.filaPreservadaNome}” foi mantida intacta.`);
+            }
+        });
         $('notas-disciplina').addEventListener('change', ev => { f3.notas.disciplina = ev.target.value; renderizarNotas(); });
         $('notas-periodo').addEventListener('change', ev => {
             f3.notas.periodo = ev.target.value;
@@ -567,6 +615,7 @@
         });
         $('notas-reset').addEventListener('click', () => {
             f3.notas.filaId = '';
+            f3.notas.turmaRotuloOriginal = '';
             selecionarTurmaNotas(f3.notas.turmaId, f3.notas.disciplina, f3.notas.periodo);
             renderizarNotas();
         });
@@ -577,9 +626,15 @@
             const res = await sync.salvarFilaLocal(fila, { executarNoPc });
             if (!res.sucesso) return mostrarToast(res.erro || 'Revise as notas informadas.', true);
             f3.notas.filaId = res.fila.id;
+            f3.notas.turmaRotuloOriginal = res.fila.turmas?.[0] || '';
             await recarregarDoBanco();
             renderizarTudo();
-            mostrarToast(executarNoPc ? 'Notas salvas! O computador executará ao sincronizar.' : 'Fila de notas salva e marcada para sincronizar.');
+            if (res.novaFilaPorTrocaDeTurma) {
+                const orig = res.filaOriginalPreservada?.nome || 'anterior';
+                mostrarToast(`Salva como nova fila para proteger “${orig}” (outra turma).`);
+            } else {
+                mostrarToast(executarNoPc ? 'Notas salvas! O computador executará ao sincronizar.' : 'Fila de notas salva e marcada para sincronizar.');
+            }
         }
         $('notas-save').addEventListener('click', () => salvarNotas(false));
         $('notas-save-run').addEventListener('click', () => salvarNotas(true));

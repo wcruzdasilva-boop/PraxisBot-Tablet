@@ -77,6 +77,61 @@
         return base.slice().sort((a, b) => String(a.rotulo || a.nome || '').localeCompare(String(b.rotulo || b.nome || ''), 'pt-BR'));
     }
 
+    function encontrarTurmaPorRotulo(turmas = [], rotulo = '') {
+        const alvo = String(rotulo || '').trim();
+        if (!alvo) return null;
+        const lista = Array.isArray(turmas) ? turmas : [];
+        const exata = lista.find(t => t?.rotulo === alvo);
+        if (exata) return exata;
+        const alvoAss = assinatura(alvo);
+        return lista.find(t => assinatura(t?.rotulo) === alvoAss) || null;
+    }
+
+    // Proteção contra sobrescrita acidental: filas de turma única (NOTAS e FREQUENCIA)
+    // nunca devem reutilizar o mesmo UUID para gravar os estudantes de outra turma.
+    function detectarTrocaTurmaEmFilaExistente(filaAnterior, filaNova) {
+        if (!filaAnterior || !filaNova) return { conflito: false };
+        const tipoAnterior = String(filaAnterior.tipo || '').toUpperCase();
+        const tipoNovo = String(filaNova.tipo || '').toUpperCase();
+        if (!['NOTAS', 'FREQUENCIA'].includes(tipoAnterior) || tipoAnterior !== tipoNovo) {
+            return { conflito: false };
+        }
+        const turmaAnterior = String(filaAnterior.turmas?.[0] || '').trim();
+        const turmaNova = String(filaNova.turmas?.[0] || '').trim();
+        if (!turmaAnterior || !turmaNova) return { conflito: false };
+        if (assinatura(turmaAnterior) === assinatura(turmaNova)) return { conflito: false };
+        return {
+            conflito: true,
+            tipo: tipoAnterior,
+            turmaAnterior,
+            turmaNova,
+            nomeAnterior: String(filaAnterior.nome || '').trim()
+        };
+    }
+
+    function avaliarMudancaTurmaEditor({ filaIdAtual = '', turmaIdAtual = '', novaTurmaId = '', nomeAtual = '', alterado = false } = {}) {
+        const idAtual = String(filaIdAtual || '').trim();
+        const tAtual = String(turmaIdAtual || '').trim();
+        const tNova = String(novaTurmaId || '').trim();
+        if (!idAtual || !tNova || tNova === tAtual) {
+            return {
+                desvincularFila: false,
+                pedirConfirmacao: false,
+                mensagemConfirmacao: '',
+                filaPreservadaNome: ''
+            };
+        }
+        const nome = String(nomeAtual || '').trim() || 'anterior';
+        return {
+            desvincularFila: true,
+            pedirConfirmacao: Boolean(alterado),
+            filaPreservadaNome: nome,
+            mensagemConfirmacao: alterado
+                ? `Você está editando a fila “${nome}” e há alterações não salvas.\n\nTrocar de turma mantém “${nome}” intacta (sem essas alterações não salvas) e inicia uma nova fila para a turma selecionada.\n\nDeseja continuar?`
+                : ''
+        };
+    }
+
     function mapaDisciplinas(diarioBase = {}) {
         const mapa = new Map();
         for (const d of Array.isArray(diarioBase?.disciplinas) ? diarioBase.disciplinas : []) {
@@ -521,6 +576,9 @@
         feriadosTextoDoCalendario,
         datasFeriadoSet,
         obterTurmas,
+        encontrarTurmaPorRotulo,
+        detectarTrocaTurmaEmFilaExistente,
+        avaliarMudancaTurmaEditor,
         disciplinasDaTurma,
         alunosDaTurma,
         horariosDaTurmaDisciplina,

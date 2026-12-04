@@ -1,7 +1,7 @@
 // Service Worker offline-first do PraxisBot Tablet.
 // Pré-carrega o aplicativo estático para funcionar sem internet em sala de aula e
 // nunca intercepta nem guarda em cache requisições da API do Supabase.
-const CACHE_NAME = 'praxisbot-tablet-3c0b817ef5df';
+const CACHE_NAME = 'praxisbot-tablet-1bd074f68e9b';
 const ARQUIVOS_SHELL = [
     './',
     './index.html',

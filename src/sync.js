@@ -18,6 +18,24 @@
         return `tab-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     }
 
+    function assinaturaTurma(texto) {
+        return String(texto || '').trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+    }
+
+    function detectarTrocaTurma(filaAnterior, filaNova) {
+        if (typeof global.PraxisTabletDomain?.detectarTrocaTurmaEmFilaExistente === 'function') {
+            return global.PraxisTabletDomain.detectarTrocaTurmaEmFilaExistente(filaAnterior, filaNova);
+        }
+        if (!filaAnterior || !filaNova) return { conflito: false };
+        const tipoAnt = String(filaAnterior.tipo || '').toUpperCase();
+        const tipoNovo = String(filaNova.tipo || '').toUpperCase();
+        if (!['NOTAS', 'FREQUENCIA'].includes(tipoAnt) || tipoAnt !== tipoNovo) return { conflito: false };
+        const tAnt = String(filaAnterior.turmas?.[0] || '').trim();
+        const tNova = String(filaNova.turmas?.[0] || '').trim();
+        if (!tAnt || !tNova || assinaturaTurma(tAnt) === assinaturaTurma(tNova)) return { conflito: false };
+        return { conflito: true, tipo: tipoAnt, turmaAnterior: tAnt, turmaNova: tNova, nomeAnterior: String(filaAnterior.nome || '').trim() };
+    }
+
     function traduzirErroSync(erro) {
         const codigo = String(erro?.codigo || '');
         const texto = String(erro?.message || erro || '');
@@ -122,8 +140,27 @@
             if (executarNoPc && preparada.erros.length) {
                 return { sucesso: false, fila, erros: preparada.erros, erro: 'A fila ainda tem pendências antes de poder ser executada no computador.' };
             }
-            const anterior = await db.obterFilaRegistro(fila.id);
+            const anteriorEncontrado = await db.obterFilaRegistro(fila.id);
             const agoraIso = new Date(agora()).toISOString();
+            let anterior = anteriorEncontrado;
+            let novaFilaPorTrocaDeTurma = false;
+            let filaOriginalPreservada = null;
+            if (anteriorEncontrado && !anteriorEncontrado.excluidoEm && anteriorEncontrado.fila) {
+                const conflito = detectarTrocaTurma(anteriorEncontrado.fila, fila);
+                if (conflito.conflito) {
+                    // Nunca sobrescreve em cima de uma fila existente de outra turma:
+                    // cria um novo UUID e mantém a fila original 100% intacta.
+                    filaOriginalPreservada = {
+                        id: anteriorEncontrado.filaId,
+                        nome: conflito.nomeAnterior,
+                        turma: conflito.turmaAnterior
+                    };
+                    fila.id = gerarUuid();
+                    fila.criadoEm = agoraIso;
+                    anterior = null;
+                    novaFilaPorTrocaDeTurma = true;
+                }
+            }
             fila.atualizadoEm = agoraIso;
             const registro = {
                 filaId: fila.id,
@@ -138,7 +175,14 @@
             await db.salvarFilaRegistro(registro);
             aoMudar(estado());
             if (estaOnline() && chaveAtual) sincronizarAgora().catch(() => {});
-            return { sucesso: true, fila, erros: preparada.erros, registro };
+            return {
+                sucesso: true,
+                fila,
+                erros: preparada.erros,
+                registro,
+                novaFilaPorTrocaDeTurma,
+                filaOriginalPreservada
+            };
         }
 
         async function solicitarExecucaoFila(filaId) {

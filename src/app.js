@@ -64,6 +64,7 @@
         chamada: {
             filaId: '',
             turmaId: '',
+            turmaRotuloOriginal: '',
             disciplina: '',
             dataInicial: agoraHoje,
             nome: '',
@@ -116,7 +117,7 @@
         state.pendentesCount = pendentesCount;
         // Preenche padrões iniciais quando o Diário chega pela primeira vez.
         const turmas = domain.obterTurmas(diarioBase());
-        if (!state.chamada.turmaId && turmas.length) {
+        if (!state.chamada.turmaId && !state.chamada.filaId && turmas.length) {
             selecionarTurmaChamada(turmas[0].id);
         }
         if (!state.aulas.feriados && diarioBase().calendario?.length) {
@@ -548,6 +549,7 @@
 
     function abrirChamadaPara({ turmaId, disciplina, dataIso }) {
         state.chamada.filaId = '';
+        state.chamada.turmaRotuloOriginal = '';
         state.chamada.substituir = false;
         selecionarTurmaChamada(turmaId, disciplina, dataIso);
         trocarAba('chamada');
@@ -558,14 +560,13 @@
         const dbBase = diarioBase();
         const turmas = domain.obterTurmas(dbBase);
         const alvoRotulo = fila.turmas?.[0] || '';
-        const turma = turmas.find(t => t.rotulo === alvoRotulo)
-            || turmas.find(t => domain.assinatura(t.rotulo) === domain.assinatura(alvoRotulo))
-            || turmas[0] || null;
+        const turma = domain.encontrarTurmaPorRotulo(turmas, alvoRotulo);
         const alunos = turma ? domain.alunosDaTurma(dbBase, turma.id, queueModel) : [];
         const lido = domain.lerMatrizFrequencia(fila.matrizTexto, alunos, 1);
         state.chamada = {
             filaId: fila.id,
             turmaId: turma?.id || '',
+            turmaRotuloOriginal: alvoRotulo,
             disciplina: fila.configuracao?.disciplina || '',
             dataInicial: fila.configuracao?.dataInicial || domain.hojeIso(),
             nome: fila.nome || '',
@@ -575,6 +576,20 @@
             linhas: lido.linhas
         };
         trocarAba('chamada');
+    }
+
+    function chamadaTemAlteracoesNaoSalvas() {
+        if (!state.chamada.filaId) return false;
+        const existente = state.filas.find(r => r.filaId === state.chamada.filaId)?.fila;
+        if (!existente) return false;
+        const atual = montarObjetoFilaChamada();
+        return (
+            String(atual.nome || '').trim() !== String(existente.nome || '').trim()
+            || String(atual.configuracao?.disciplina || '') !== String(existente.configuracao?.disciplina || '')
+            || String(atual.configuracao?.dataInicial || '') !== String(existente.configuracao?.dataInicial || '')
+            || Boolean(atual.configuracao?.substituirRegistrados) !== Boolean(existente.configuracao?.substituirRegistrados)
+            || String(atual.matrizTexto || '').trim() !== String(existente.matrizTexto || '').trim()
+        );
     }
 
     function montarObjetoFilaChamada() {
@@ -595,11 +610,19 @@
     function renderizarChamada() {
         const dbBase = diarioBase();
         const turmas = domain.obterTurmas(dbBase);
-        $('chamada-heading').textContent = state.chamada.filaId ? 'Editando chamada (Frequência)' : 'Nova chamada (Frequência)';
+        const existente = state.chamada.filaId ? state.filas.find(r => r.filaId === state.chamada.filaId)?.fila : null;
+        $('chamada-heading').textContent = state.chamada.filaId
+            ? `Editando: ${existente?.nome || state.chamada.nome || 'chamada (Frequência)'}`
+            : 'Nova chamada (Frequência)';
 
         const selTurma = $('chamada-turma');
         selTurma.replaceChildren();
-        if (!turmas.length) selTurma.append(el('option', { value: '', text: 'Sincronize o Diário no PC primeiro' }));
+        if (!turmas.length && !(state.chamada.filaId && state.chamada.turmaRotuloOriginal)) {
+            selTurma.append(el('option', { value: '', text: 'Sincronize o Diário no PC primeiro' }));
+        }
+        if (state.chamada.filaId && !state.chamada.turmaId && state.chamada.turmaRotuloOriginal) {
+            selTurma.append(el('option', { value: '', text: state.chamada.turmaRotuloOriginal }));
+        }
         for (const t of turmas) {
             selTurma.append(el('option', { value: t.id, text: catModel.criarRotuloCompacto(t) }));
         }
@@ -746,7 +769,31 @@
     $('code-modal-close').addEventListener('click', () => $('code-modal').classList.add('is-hidden'));
     $('code-modal').addEventListener('click', ev => { if (ev.target === $('code-modal')) $('code-modal').classList.add('is-hidden'); });
 
-    $('chamada-turma').addEventListener('change', ev => { selecionarTurmaChamada(ev.target.value); renderizarChamada(); });
+    $('chamada-turma').addEventListener('change', ev => {
+        const novaTurmaId = ev.target.value;
+        const existente = state.chamada.filaId ? state.filas.find(r => r.filaId === state.chamada.filaId)?.fila : null;
+        const decisao = domain.avaliarMudancaTurmaEditor({
+            filaIdAtual: state.chamada.filaId,
+            turmaIdAtual: state.chamada.turmaId,
+            novaTurmaId,
+            nomeAtual: existente?.nome || state.chamada.nome,
+            alterado: chamadaTemAlteracoesNaoSalvas()
+        });
+        if (decisao.pedirConfirmacao && !window.confirm(decisao.mensagemConfirmacao)) {
+            ev.target.value = state.chamada.turmaId;
+            return;
+        }
+        if (decisao.desvincularFila) {
+            state.chamada.filaId = '';
+            state.chamada.turmaRotuloOriginal = '';
+            state.chamada.substituir = false;
+        }
+        selecionarTurmaChamada(novaTurmaId);
+        renderizarChamada();
+        if (decisao.desvincularFila) {
+            mostrarToast(`Nova chamada iniciada para a turma selecionada. A fila “${decisao.filaPreservadaNome}” foi mantida intacta.`);
+        }
+    });
     $('chamada-disciplina').addEventListener('change', ev => { state.chamada.disciplina = ev.target.value; renderizarChamada(); });
     $('chamada-data').addEventListener('change', ev => {
         state.chamada.dataInicial = ev.target.value;
@@ -782,6 +829,7 @@
     });
     $('chamada-reset').addEventListener('click', () => {
         state.chamada.filaId = '';
+        state.chamada.turmaRotuloOriginal = '';
         state.chamada.substituir = false;
         selecionarTurmaChamada(state.chamada.turmaId, state.chamada.disciplina, domain.hojeIso());
         renderizarChamada();
@@ -793,9 +841,15 @@
         const res = await sync.salvarFilaLocal(fila, { executarNoPc });
         if (!res.sucesso) return mostrarToast(res.erro || 'Revise os campos da chamada.', true);
         state.chamada.filaId = res.fila.id;
+        state.chamada.turmaRotuloOriginal = res.fila.turmas?.[0] || '';
         await recarregarDoBanco();
         renderizarTudo();
-        mostrarToast(executarNoPc ? 'Chamada salva! O computador executará assim que sincronizar.' : 'Chamada salva e marcada para sincronizar.');
+        if (res.novaFilaPorTrocaDeTurma) {
+            const orig = res.filaOriginalPreservada?.nome || 'anterior';
+            mostrarToast(`Salva como nova chamada para proteger “${orig}” (outra turma).`);
+        } else {
+            mostrarToast(executarNoPc ? 'Chamada salva! O computador executará assim que sincronizar.' : 'Chamada salva e marcada para sincronizar.');
+        }
     }
     $('chamada-save').addEventListener('click', () => salvarChamada(false));
     $('chamada-save-run').addEventListener('click', () => salvarChamada(true));
