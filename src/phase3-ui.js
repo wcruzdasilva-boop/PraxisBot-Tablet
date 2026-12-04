@@ -54,7 +54,7 @@
                 nome: '',
                 tentarNovamente: true,
                 colAtiva: 0,
-                totalColunas: 1,
+                totalColunas: 2,
                 linhas: []
             },
             ia: {
@@ -315,7 +315,7 @@
             f3.notas.disciplina = disciplinaPreferida && discs.includes(disciplinaPreferida) ? disciplinaPreferida : (disciplinaPreferida || discs[0] || '');
             if (periodoPreferido) f3.notas.periodo = periodoPreferido;
             const alunos = turma ? domain.alunosDaTurma(dbBase, turma.id, queueModel) : [];
-            const lido = domain.lerMatrizNotas('', alunos, 1);
+            const lido = domain.lerMatrizNotas('', alunos, 2);
             f3.notas.totalColunas = lido.totalColunas;
             f3.notas.colAtiva = 0;
             f3.notas.linhas = lido.linhas;
@@ -328,7 +328,7 @@
             const turmas = domain.obterTurmas(dbBase);
             const turma = turmas.find(t => t.rotulo === fila.turmas?.[0]) || turmas[0] || null;
             const alunos = turma ? domain.alunosDaTurma(dbBase, turma.id, queueModel) : [];
-            const lido = domain.lerMatrizNotas(fila.matrizTexto, alunos, 1);
+            const lido = domain.lerMatrizNotas(fila.matrizTexto, alunos, 2);
             f3.notas = {
                 filaId: fila.id,
                 turmaId: turma?.id || '',
@@ -359,11 +359,18 @@
             return base;
         }
 
+        function totalAvaliacoesNotasTablet() {
+            return Math.max(1, Math.floor((Number(f3.notas.totalColunas) || 2) / 2));
+        }
+
         function atualizarContadoresEValidacaoNotas() {
-            const resumo = domain.resumirNotas(f3.notas.linhas, f3.notas.colAtiva);
+            const totalAval = totalAvaliacoesNotasTablet();
+            const resumo = domain.resumirAvaliacaoNotas(f3.notas.linhas, f3.notas.colAtiva, totalAval);
             $('notas-counters').replaceChildren(
                 el('span', { class: 'badge badge-safe', text: `Preenchidas: ${resumo.preenchidas}/${resumo.total}` }),
-                el('span', { class: 'badge badge-info', text: resumo.media !== null ? `Média da coluna: ${String(resumo.media).replace('.', ',')}` : 'Média: —' }),
+                resumo.emRecuperacao > 0 ? el('span', { class: 'badge badge-warning', text: `Em rec. (< 6): ${resumo.emRecuperacao}` }) : null,
+                resumo.recPreenchidas > 0 ? el('span', { class: 'badge badge-safe', text: `Rec. lançadas: ${resumo.recPreenchidas}` }) : null,
+                el('span', { class: 'badge badge-info', text: resumo.mediaTurma !== null ? `Média bimestral: ${String(resumo.mediaTurma).replace('.', ',')}` : 'Média bimestral: —' }),
                 resumo.invalidas > 0 ? el('span', { class: 'badge badge-danger', text: `${resumo.invalidas} inválida(s)` }) : null
             );
             const erros = queueModel.validar(montarFilaNotas());
@@ -397,20 +404,27 @@
 
             // Referência das avaliações sincronizadas no Diário para orientar as colunas.
             const avalsRef = domain.avaliacoesDaTurmaDisciplinaPeriodo(blocoAvalNotas(), f3.notas.turmaId, f3.notas.disciplina, f3.notas.periodo);
+            const avalsPrincipais = avalsRef.filter(a => !String(a.tipo || '').toUpperCase().includes('RECUPERACAO'));
             const refBar = $('notas-ref-bar');
             if (avalsRef.length) {
                 const nomes = avalsRef.map((a, idx) => `${idx + 1}: ${a.instrumento || a.descricao || a.tipo}${a.tipo?.toUpperCase().includes('RECUPERACAO') ? ' (RP)' : ''}`).join(' · ');
                 refBar.textContent = `Avaliações no Diário (${f3.notas.periodo}): ${nomes}`;
                 refBar.classList.remove('is-hidden');
             } else {
-                refBar.classList.add('is-hidden');
+                refBar.textContent = 'Cada avaliação cria automaticamente sua recuperação paralela ao lado (liberada para nota inferior a 6,0).';
+                refBar.classList.remove('is-hidden');
             }
+
+            const totalAval = totalAvaliacoesNotasTablet();
+            f3.notas.colAtiva = Math.max(0, Math.min(f3.notas.colAtiva, totalAval - 1));
+            const colNotaAtiva = f3.notas.colAtiva * 2;
+            const colRecAtiva = colNotaAtiva + 1;
 
             const tabs = $('notas-col-tabs');
             tabs.replaceChildren();
-            for (let i = 0; i < f3.notas.totalColunas; i++) {
-                const ref = avalsRef[i];
-                const rotulo = ref ? `Nota ${i + 1} (${ref.instrumento || ref.tipo})` : `Nota ${i + 1}`;
+            for (let i = 0; i < totalAval; i++) {
+                const ref = avalsPrincipais[i];
+                const rotulo = ref ? `Av. ${i + 1} (${ref.instrumento || ref.descricao})` : `Avaliação ${i + 1}`;
                 tabs.append(el('button', {
                     type: 'button',
                     class: `col-tab ${i === f3.notas.colAtiva ? 'is-active' : ''}`,
@@ -418,7 +432,7 @@
                     onclick: () => { f3.notas.colAtiva = i; renderizarNotas(); }
                 }));
             }
-            $('notas-del-col').classList.toggle('is-hidden', f3.notas.totalColunas <= 1);
+            $('notas-del-col').classList.toggle('is-hidden', totalAval <= 1);
 
             const list = $('notas-list');
             const empty = $('notas-empty');
@@ -428,29 +442,93 @@
                 empty.classList.remove('is-hidden');
             } else {
                 empty.classList.add('is-hidden');
+                list.append(el('div', { class: 'notas-list-head' }, [
+                    el('span', { class: 'notas-head-student', text: 'Estudante' }),
+                    el('div', { class: 'notas-row-cols' }, [
+                        el('span', { class: 'notas-head-col', text: `Nota ${f3.notas.colAtiva + 1}` }),
+                        el('span', { class: 'notas-head-col is-rec', text: `Rec. ${f3.notas.colAtiva + 1}` }),
+                        el('span', { class: 'notas-head-col is-avg', text: 'Média' })
+                    ])
+                ]));
                 f3.notas.linhas.forEach((aluno, indice) => {
-                    const valorAtual = aluno.colunas[f3.notas.colAtiva] || '';
-                    const check = domain.validarCelulaNota(valorAtual);
-                    const input = el('input', {
+                    const notaAtual = aluno.colunas[colNotaAtiva] || '';
+                    const recAtual = aluno.colunas[colRecAtiva] || '';
+                    const inputNota = el('input', {
                         type: 'text',
                         inputmode: 'decimal',
-                        class: `grade-input ${check.valida ? '' : 'is-invalid'}`,
-                        value: valorAtual,
-                        placeholder: '0,0'
+                        class: 'grade-input',
+                        value: notaAtual,
+                        placeholder: '0,0',
+                        'aria-label': `Nota ${f3.notas.colAtiva + 1} de ${aluno.nome}`
                     });
-                    input.addEventListener('input', ev => {
-                        aluno.colunas[f3.notas.colAtiva] = ev.target.value;
-                        const valido = domain.validarCelulaNota(ev.target.value).valida;
-                        input.classList.toggle('is-invalid', !valido);
+                    const inputRec = el('input', {
+                        type: 'text',
+                        inputmode: 'decimal',
+                        class: 'grade-input is-rec',
+                        value: recAtual,
+                        placeholder: '—',
+                        'aria-label': `Recuperação ${f3.notas.colAtiva + 1} de ${aluno.nome}`
+                    });
+                    const mediaPill = el('span', { class: 'grade-avg-pill' });
+
+                    const sincronizarLinha = () => {
+                        const valNota = String(aluno.colunas[colNotaAtiva] || '').trim();
+                        const valRec = String(aluno.colunas[colRecAtiva] || '').trim();
+                        const checkNota = domain.validarCelulaNota(valNota);
+                        const checkRec = domain.validarCelulaNota(valRec);
+                        const elegivel = domain.podeRegistrarRecuperacao(valNota);
+
+                        inputNota.classList.toggle('is-invalid', !checkNota.valida);
+                        if (elegivel) {
+                            inputRec.disabled = false;
+                            inputRec.placeholder = 'Rec.';
+                            inputRec.classList.remove('is-rec-locked');
+                            inputRec.classList.toggle('is-rec-eligible', !valRec);
+                            inputRec.classList.toggle('is-invalid', !checkRec.valida);
+                        } else if (!valRec) {
+                            inputRec.disabled = true;
+                            inputRec.placeholder = '—';
+                            inputRec.classList.add('is-rec-locked');
+                            inputRec.classList.remove('is-rec-eligible', 'is-invalid');
+                        } else {
+                            inputRec.disabled = false;
+                            inputRec.placeholder = '—';
+                            inputRec.classList.remove('is-rec-locked', 'is-rec-eligible');
+                            inputRec.classList.add('is-invalid');
+                        }
+
+                        const calculo = domain.calcularMediaBimestralAluno(aluno.colunas, totalAval);
+                        mediaPill.textContent = calculo.mediaTexto;
+                        mediaPill.title = calculo.memoria || '';
+                        mediaPill.classList.toggle('is-pass', calculo.media !== null && calculo.media >= domain.NOTA_MINIMA_RECUPERACAO);
+                        mediaPill.classList.toggle('is-low', calculo.media !== null && calculo.media < domain.NOTA_MINIMA_RECUPERACAO);
+                        mediaPill.classList.toggle('is-empty', calculo.media === null);
+                    };
+
+                    sincronizarLinha();
+
+                    inputNota.addEventListener('input', ev => {
+                        aluno.colunas[colNotaAtiva] = ev.target.value;
+                        if (!domain.podeRegistrarRecuperacao(ev.target.value) && aluno.colunas[colRecAtiva]) {
+                            aluno.colunas[colRecAtiva] = '';
+                            inputRec.value = '';
+                        }
+                        sincronizarLinha();
                         atualizarContadoresEValidacaoNotas();
                     });
-                    list.append(el('div', { class: 'student-row' }, [
+                    inputRec.addEventListener('input', ev => {
+                        aluno.colunas[colRecAtiva] = ev.target.value;
+                        sincronizarLinha();
+                        atualizarContadoresEValidacaoNotas();
+                    });
+
+                    list.append(el('div', { class: 'student-row is-notas-row' }, [
                         el('span', { class: 'student-num', text: String(indice + 1) }),
                         el('div', { class: 'student-info', style: 'flex:1;' }, [
                             el('span', { class: 'student-name', text: aluno.nome }),
                             el('span', { class: 'student-mat', text: `Mat. ${aluno.matricula}` })
                         ]),
-                        input
+                        el('div', { class: 'notas-row-cols' }, [inputNota, inputRec, mediaPill])
                     ]));
                 });
             }
@@ -470,17 +548,21 @@
         $('notas-nome').addEventListener('input', ev => { f3.notas.nome = ev.target.value; atualizarContadoresEValidacaoNotas(); });
         $('notas-tentar-novamente').addEventListener('change', ev => { f3.notas.tentarNovamente = ev.target.checked; });
         $('notas-add-col').addEventListener('click', () => {
-            f3.notas.totalColunas++;
-            f3.notas.linhas.forEach(a => a.colunas.push(''));
-            f3.notas.colAtiva = f3.notas.totalColunas - 1;
+            f3.notas.totalColunas = Math.max(2, Math.ceil((Number(f3.notas.totalColunas) || 2) / 2) * 2) + 2;
+            f3.notas.linhas.forEach(a => {
+                while (a.colunas.length < f3.notas.totalColunas) a.colunas.push('');
+            });
+            f3.notas.colAtiva = totalAvaliacoesNotasTablet() - 1;
             renderizarNotas();
         });
         $('notas-del-col').addEventListener('click', () => {
-            if (f3.notas.totalColunas <= 1) return;
-            const idx = f3.notas.colAtiva;
-            f3.notas.linhas.forEach(a => a.colunas.splice(idx, 1));
-            f3.notas.totalColunas--;
-            f3.notas.colAtiva = Math.max(0, idx - 1);
+            const totalAval = totalAvaliacoesNotasTablet();
+            if (totalAval <= 1) return;
+            const idxAval = f3.notas.colAtiva;
+            const colInicio = idxAval * 2;
+            f3.notas.linhas.forEach(a => a.colunas.splice(colInicio, 2));
+            f3.notas.totalColunas = Math.max(2, (totalAval - 1) * 2);
+            f3.notas.colAtiva = Math.max(0, Math.min(idxAval, totalAvaliacoesNotasTablet() - 1));
             renderizarNotas();
         });
         $('notas-reset').addEventListener('click', () => {

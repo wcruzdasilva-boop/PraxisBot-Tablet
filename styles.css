@@ -403,13 +403,37 @@ button { cursor: pointer; }
 /* ---- Fase 3: Avaliações, Notas, Gerador IA e Diário local offline ---- */
 .subtab-bar { max-width: 420px; margin-bottom: 14px; }
 .grade-input {
-  width: 82px; min-height: 44px; padding: 6px 10px; text-align: center;
+  width: 76px; min-height: 44px; padding: 6px 8px; text-align: center;
   border: 1px solid #cfd7e3; border-radius: 10px;
   font-size: 16px; font-weight: 800; color: var(--text); background: #fff;
   flex: 0 0 auto;
 }
 .grade-input:focus { outline: 2px solid rgba(22, 124, 107, .28); border-color: var(--primary); }
 .grade-input.is-invalid { border-color: var(--danger); background: var(--danger-soft); color: var(--danger); }
+.grade-input.is-rec-locked { background: #f2f4f7; color: #98a2b3; border-color: #e4e7ec; cursor: not-allowed; }
+.grade-input.is-rec-eligible { border-color: #f4b768; background: #fffaf0; }
+
+#notas-list.student-grid { grid-template-columns: 1fr; }
+.notas-list-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface-muted); font-size: 11px; font-weight: 800;
+  color: var(--muted); text-transform: uppercase; letter-spacing: .03em;
+}
+.notas-head-student { flex: 1; min-width: 0; }
+.notas-row-cols { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.notas-head-col { width: 76px; text-align: center; }
+.notas-head-col.is-rec { color: #b5651d; }
+.notas-head-col.is-avg { width: 66px; color: var(--primary-dark); }
+.grade-avg-pill {
+  width: 66px; min-height: 42px; padding: 4px 6px; border-radius: 10px;
+  border: 1px solid var(--border); background: var(--surface-muted); color: #475467;
+  font-size: 14px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center;
+  flex: 0 0 auto;
+}
+.grade-avg-pill.is-pass { border-color: #a9dbc9; background: var(--success-soft); color: var(--success); }
+.grade-avg-pill.is-low { border-color: #f2bbb7; background: var(--danger-soft); color: var(--danger); }
+.grade-avg-pill.is-empty { color: #98a2b3; }
 
 .ia-panel {
   margin: 12px 0 16px; padding: 16px; border-radius: 14px;

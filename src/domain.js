@@ -264,16 +264,58 @@
         });
     }
 
-    // ---- Fase 3: Notas (grade numérica tátil <-> matrizTexto do motor) ----
+    // ---- Fase 3: Notas (grade numérica tátil pareada AP+RP <-> matrizTexto do motor) ----
+
+    const NOTA_MINIMA_RECUPERACAO = 6;
 
     function validarCelulaNota(valor) {
         const limpo = String(valor ?? '').trim();
         if (!limpo) return { valida: true, vazia: true, numero: null };
+        if (!/^\d+(?:[.,]\d+)?$/.test(limpo)) return { valida: false, vazia: false, numero: null };
         const numero = Number(limpo.replace(',', '.'));
         if (!Number.isFinite(numero) || numero < 0 || numero > 10) {
             return { valida: false, vazia: false, numero: null };
         }
         return { valida: true, vazia: false, numero };
+    }
+
+    function podeRegistrarRecuperacao(valorNota) {
+        const check = validarCelulaNota(valorNota);
+        return !check.vazia && check.valida && check.numero < NOTA_MINIMA_RECUPERACAO;
+    }
+
+    function calcularMediaBimestralAluno(colunas = [], totalAvaliacoes = null) {
+        if (global.SiaepAcademicReportModel?.calcularMediaBimestralValores) {
+            return global.SiaepAcademicReportModel.calcularMediaBimestralValores(colunas, totalAvaliacoes);
+        }
+        if (global.SiaepQueueModel?.calcularMediaBimestralValores) {
+            return global.SiaepQueueModel.calcularMediaBimestralValores(colunas, totalAvaliacoes);
+        }
+        const lista = Array.isArray(colunas) ? colunas : [];
+        const qtd = Number.isInteger(totalAvaliacoes) && totalAvaliacoes >= 0
+            ? totalAvaliacoes
+            : Math.ceil(lista.length / 2);
+        let soma = 0;
+        let validas = 0;
+        let pendencias = 0;
+        for (let i = 0; i < qtd; i++) {
+            const ap = validarCelulaNota(lista[i * 2]);
+            const rp = validarCelulaNota(lista[i * 2 + 1]);
+            if (ap.vazia || !ap.valida) { pendencias++; continue; }
+            const efetiva = (!rp.vazia && rp.valida && rp.numero > ap.numero) ? rp.numero : ap.numero;
+            soma += efetiva;
+            validas++;
+        }
+        const media = qtd > 0 && validas > 0 ? Math.round(((soma / qtd) + Number.EPSILON) * 100) / 100 : null;
+        const completo = qtd > 0 && pendencias === 0;
+        return {
+            totalAvaliacoes: qtd,
+            media,
+            completo,
+            pendencias,
+            mediaTexto: media === null ? '—' : `${Number(media).toLocaleString('pt-BR', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}${completo ? '' : ' *'}`,
+            memoria: ''
+        };
     }
 
     function montarMatrizNotas(linhas = []) {
@@ -287,7 +329,7 @@
             .join('\n');
     }
 
-    function lerMatrizNotas(matrizTexto = '', alunos = [], totalColunasPadrao = 1) {
+    function lerMatrizNotas(matrizTexto = '', alunos = [], totalColunasPadrao = 2) {
         const bloco = String(matrizTexto || '').replace(/\r\n/g, '\n').split(/\n\s*[#*]\s*\n/)[0] || '';
         const mapa = new Map();
         let maiorCols = 0;
@@ -299,7 +341,9 @@
             maiorCols = Math.max(maiorCols, cols.length);
             mapa.set(mat, cols);
         }
-        const totalColunas = Math.max(1, maiorCols || totalColunasPadrao);
+        const baseCols = Math.max(2, maiorCols || totalColunasPadrao || 2);
+        const totalColunas = Math.ceil(baseCols / 2) * 2;
+        const totalAvaliacoes = totalColunas / 2;
         const linhas = [];
         const vistas = new Set();
         for (const aluno of Array.isArray(alunos) ? alunos : []) {
@@ -315,7 +359,7 @@
             const colunas = Array.from({ length: totalColunas }, (_, i) => cols[i] || '');
             linhas.push({ matricula: mat, nome: mat, colunas });
         }
-        return { totalColunas, linhas };
+        return { totalColunas, totalAvaliacoes, linhas };
     }
 
     function resumirNotas(linhas = [], indiceColuna = 0) {
@@ -333,6 +377,47 @@
         }
         const media = preenchidas ? Math.round(((soma / preenchidas) + Number.EPSILON) * 100) / 100 : null;
         return { preenchidas, invalidas, media, total: Array.isArray(linhas) ? linhas.length : 0 };
+    }
+
+    function resumirAvaliacaoNotas(linhas = [], indiceAvaliacao = 0, totalAvaliacoes = 1) {
+        const colNota = indiceAvaliacao * 2;
+        const colRec = colNota + 1;
+        let preenchidas = 0;
+        let emRecuperacao = 0;
+        let recPreenchidas = 0;
+        let invalidas = 0;
+        let somaMedias = 0;
+        let qtdMedias = 0;
+        for (const item of Array.isArray(linhas) ? linhas : []) {
+            const checkNota = validarCelulaNota(item?.colunas?.[colNota]);
+            const checkRec = validarCelulaNota(item?.colunas?.[colRec]);
+            const elegivel = !checkNota.vazia && checkNota.valida && checkNota.numero < NOTA_MINIMA_RECUPERACAO;
+            if (!checkNota.vazia) {
+                if (!checkNota.valida) invalidas++;
+                else {
+                    preenchidas++;
+                    if (elegivel) emRecuperacao++;
+                }
+            }
+            if (!checkRec.vazia) {
+                if (!checkRec.valida || !elegivel) invalidas++;
+                else recPreenchidas++;
+            }
+            const calculo = calcularMediaBimestralAluno(item?.colunas || [], totalAvaliacoes);
+            if (Number.isFinite(calculo.media)) {
+                somaMedias += calculo.media;
+                qtdMedias++;
+            }
+        }
+        const mediaTurma = qtdMedias ? Math.round(((somaMedias / qtdMedias) + Number.EPSILON) * 100) / 100 : null;
+        return {
+            preenchidas,
+            emRecuperacao,
+            recPreenchidas,
+            invalidas,
+            mediaTurma,
+            total: Array.isArray(linhas) ? linhas.length : 0
+        };
     }
 
     // ---- Fase 3: Consulta do Diário local (offline) ----
@@ -447,10 +532,14 @@
         resumirContagemFrequencia,
         montarMatrizAulas,
         lerMatrizAulas,
+        NOTA_MINIMA_RECUPERACAO,
         validarCelulaNota,
+        podeRegistrarRecuperacao,
+        calcularMediaBimestralAluno,
         montarMatrizNotas,
         lerMatrizNotas,
         resumirNotas,
+        resumirAvaliacaoNotas,
         avaliacoesDaTurmaDisciplinaPeriodo,
         notasDaTurmaDisciplinaPeriodo,
         resumoDiarioTurma,

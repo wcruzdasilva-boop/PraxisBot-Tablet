@@ -2,6 +2,7 @@
     'use strict';
 
     const PERIODOS = Object.freeze(['1º PERIODO', '2º PERIODO', '3º PERIODO', '4º PERIODO']);
+    const NOTA_MINIMA_RECUPERACAO = 6;
 
     function texto(valor) {
         return String(valor ?? '').trim().replace(/\s+/g, ' ');
@@ -25,10 +26,106 @@
         return Number.isFinite(valor) ? Math.round((valor + Number.EPSILON) * 100) / 100 : null;
     }
 
+    function formatarNota(valor) {
+        return Number.isFinite(valor)
+            ? Number(valor).toLocaleString('pt-BR', { minimumFractionDigits: 0, maximumFractionDigits: 2 })
+            : '—';
+    }
+
+    function parseNotaValor(valor) {
+        if (valor === null || valor === undefined) return { vazia: true, valida: true, numero: null };
+        if (typeof valor === 'number') {
+            if (!Number.isFinite(valor) || valor < 0 || valor > 10) return { vazia: false, valida: false, numero: null };
+            return { vazia: false, valida: true, numero: valor };
+        }
+        const limpo = texto(valor);
+        if (!limpo) return { vazia: true, valida: true, numero: null };
+        if (!/^\d+(?:[.,]\d+)?$/.test(limpo)) return { vazia: false, valida: false, numero: null };
+        const numero = Number(limpo.replace(',', '.'));
+        if (!Number.isFinite(numero) || numero < 0 || numero > 10) return { vazia: false, valida: false, numero: null };
+        return { vazia: false, valida: true, numero };
+    }
+
+    function podeRegistrarRecuperacao(valor) {
+        const parsed = parseNotaValor(valor);
+        return !parsed.vazia && parsed.valida && parsed.numero < NOTA_MINIMA_RECUPERACAO;
+    }
+
     function valorNota(nota) {
         if (!nota?.possuiNota) return null;
         const numero = Number(nota.valor);
         return Number.isFinite(numero) && numero >= 0 && numero <= 10 ? numero : null;
+    }
+
+    // Fonte única de cálculo da média bimestral (Avaliação do Período + Recuperação Paralela),
+    // compartilhada entre o Relatório Bimestral do Diário local, o Preview de Notas e o editor.
+    function calcularMediaBimestralPares(paresValores = []) {
+        const lista = Array.isArray(paresValores) ? paresValores : [];
+        let possuiNotaInvalida = false;
+        const resultados = lista.map((par, indice) => {
+            const parId = texto(par?.id || par?.parId) || `av-${indice + 1}`;
+            const apParsed = parseNotaValor(par?.ap);
+            const rpParsed = parseNotaValor(par?.rp);
+            if (!apParsed.valida || !rpParsed.valida) possuiNotaInvalida = true;
+            const ap = apParsed.numero;
+            const rp = rpParsed.numero;
+            if (ap === null) {
+                return { parId, ap, rp, efetiva: null, origem: '', pendente: true, memoria: 'AP ausente' };
+            }
+            const usarRecuperacao = rp !== null && rp > ap;
+            const efetiva = usarRecuperacao ? rp : ap;
+            return {
+                parId,
+                ap,
+                rp,
+                efetiva,
+                origem: usarRecuperacao ? 'RP' : 'AP',
+                pendente: false,
+                memoria: rp === null ? `${ap}` : `máx(${ap}; ${rp}) = ${efetiva}`
+            };
+        });
+        const validas = resultados.map(item => item.efetiva).filter(Number.isFinite);
+        // App (2026-10-21, pedido do usuário): a média divide pela quantidade de avaliações
+        // do período, não só pelas notas lançadas. Com 8 e 9 lançadas e uma terceira ausente,
+        // a média parcial é 17 / 3 = 5,67, e não 17 / 2 = 8,5, que parecia nota já fechada.
+        const media = lista.length > 0 && validas.length
+            ? arredondar(validas.reduce((total, valor) => total + valor, 0) / lista.length)
+            : null;
+        const completo = lista.length > 0 && resultados.every(item => !item.pendente) && !possuiNotaInvalida;
+        const ausentes = resultados.filter(item => item.pendente).length;
+        let memoria = 'Sem notas efetivas';
+        if (validas.length) {
+            const sufixos = [];
+            if (ausentes) sufixos.push(`${ausentes} nota(s) ausente(s)`);
+            if (possuiNotaInvalida) sufixos.push('há nota inválida na linha');
+            memoria = `(${validas.join(' + ')}) / ${lista.length} = ${media}${sufixos.length ? ` (${sufixos.join('; ')})` : ''}`;
+        } else if (possuiNotaInvalida) {
+            memoria = 'Há nota inválida na linha';
+        }
+        return {
+            pares: resultados,
+            totalAvaliacoes: lista.length,
+            media,
+            mediaOficial: completo ? media : null,
+            mediaTexto: media === null ? '—' : `${formatarNota(media)}${completo ? '' : ' *'}`,
+            completo,
+            pendencias: ausentes,
+            possuiNotaInvalida,
+            memoria
+        };
+    }
+
+    function calcularMediaBimestralValores(valores = [], totalAvaliacoes = null) {
+        const lista = Array.isArray(valores) ? valores : [];
+        const qtd = Number.isInteger(totalAvaliacoes) && totalAvaliacoes >= 0
+            ? totalAvaliacoes
+            : Math.ceil(lista.length / 2);
+        const pares = Array.from({ length: qtd }, (_, indice) => ({
+            id: `av-${indice + 1}`,
+            ap: lista[indice * 2] ?? '',
+            rp: lista[indice * 2 + 1] ?? ''
+        }));
+        return calcularMediaBimestralPares(pares);
     }
 
     function ordenarAlunos(alunos, notas) {
@@ -83,47 +180,25 @@
                 .map(item => [`${item.avaliacaoId}|${item.alunoId}`, item])
         );
         const linhas = ordenarAlunos(alunos, notas).map(aluno => {
-            const resultados = pares.map(par => {
-                const ap = valorNota(porAvaliacaoAluno.get(`${par.principal.id}|${aluno.id}`));
-                const rp = par.recuperacao
+            const calculo = calcularMediaBimestralPares(pares.map(par => ({
+                id: par.id,
+                ap: valorNota(porAvaliacaoAluno.get(`${par.principal.id}|${aluno.id}`)),
+                rp: par.recuperacao
                     ? valorNota(porAvaliacaoAluno.get(`${par.recuperacao.id}|${aluno.id}`))
-                    : null;
-                if (ap === null) {
-                    return { parId: par.id, ap, rp, efetiva: null, origem: '', pendente: true, memoria: 'AP ausente' };
-                }
-                const usarRecuperacao = rp !== null && rp > ap;
-                const efetiva = usarRecuperacao ? rp : ap;
-                return {
-                    parId: par.id,
-                    ap,
-                    rp,
-                    efetiva,
-                    origem: usarRecuperacao ? 'RP' : 'AP',
-                    pendente: false,
-                    memoria: rp === null ? `${ap}` : `máx(${ap}; ${rp}) = ${efetiva}`
-                };
-            });
-            const validas = resultados.map(item => item.efetiva).filter(Number.isFinite);
-            // App (2026-10-21, pedido do usuário): a média divide pela quantidade de avaliações
-            // do período, não só pelas notas lançadas. Com 8 e 9 lançadas e uma terceira ausente,
-            // a média parcial é 17 / 3 = 5,67, e não 17 / 2 = 8,5, que parecia nota já fechada.
-            const media = validas.length ? arredondar(validas.reduce((total, valor) => total + valor, 0) / pares.length) : null;
-            const completo = pares.length > 0 && resultados.every(item => !item.pendente);
-            const ausentes = resultados.filter(item => item.pendente).length;
+                    : null
+            })));
             return {
                 alunoId: aluno.id,
                 matricula: texto(aluno.matricula),
                 nome: texto(aluno.nome),
                 ordem: texto(aluno.ordem),
                 situacao: texto(aluno.situacao || aluno.situacaoMatricula),
-                pares: resultados,
-                media,
-                mediaOficial: completo ? media : null,
-                completo,
-                pendencias: ausentes,
-                memoria: validas.length
-                    ? `(${validas.join(' + ')}) / ${pares.length} = ${media}${ausentes ? ` (${ausentes} nota(s) ausente(s))` : ''}`
-                    : 'Sem notas efetivas'
+                pares: calculo.pares,
+                media: calculo.media,
+                mediaOficial: calculo.mediaOficial,
+                completo: calculo.completo,
+                pendencias: calculo.pendencias,
+                memoria: calculo.memoria
             };
         });
         return {
@@ -201,9 +276,15 @@
 
     global.SiaepAcademicReportModel = Object.freeze({
         PERIODOS,
+        NOTA_MINIMA_RECUPERACAO,
         assinatura,
         canonizar,
         normalizarPeriodo,
+        formatarNota,
+        parseNotaValor,
+        podeRegistrarRecuperacao,
+        calcularMediaBimestralPares,
+        calcularMediaBimestralValores,
         calcularRelatorioBimestral,
         calcularRelatorioAnual
     });

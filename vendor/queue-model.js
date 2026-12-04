@@ -48,6 +48,103 @@
     const STATUS_FREQUENCIA = new Set(['P', 'F', 'FJ', 'FA', 'FE', 'FG', 'FT', 'FAT']);
     const SITUACOES_INATIVAS = new Set(['CTI', 'CTE', 'CPG', 'TRA']);
     const MAX_LINHAS_EDICAO = 300;
+    const NOTA_MINIMA_RECUPERACAO = 6;
+
+    function arredondarNota(valor) {
+        return Number.isFinite(valor) ? Math.round((valor + Number.EPSILON) * 100) / 100 : null;
+    }
+
+    function formatarNotaPreview(valor) {
+        if (global.SiaepAcademicReportModel?.formatarNota) {
+            return global.SiaepAcademicReportModel.formatarNota(valor);
+        }
+        return Number.isFinite(valor)
+            ? Number(valor).toLocaleString('pt-BR', { minimumFractionDigits: 0, maximumFractionDigits: 2 })
+            : '—';
+    }
+
+    function parseNotaValor(valor) {
+        if (global.SiaepAcademicReportModel?.parseNotaValor) {
+            return global.SiaepAcademicReportModel.parseNotaValor(valor);
+        }
+        if (valor === null || valor === undefined) return { vazia: true, valida: true, numero: null };
+        if (typeof valor === 'number') {
+            if (!Number.isFinite(valor) || valor < 0 || valor > 10) return { vazia: false, valida: false, numero: null };
+            return { vazia: false, valida: true, numero: valor };
+        }
+        const limpo = String(valor).trim();
+        if (!limpo) return { vazia: true, valida: true, numero: null };
+        if (!/^\d+(?:[.,]\d+)?$/.test(limpo)) return { vazia: false, valida: false, numero: null };
+        const numero = Number(limpo.replace(',', '.'));
+        if (!Number.isFinite(numero) || numero < 0 || numero > 10) return { vazia: false, valida: false, numero: null };
+        return { vazia: false, valida: true, numero };
+    }
+
+    function podeRegistrarRecuperacao(valor) {
+        if (global.SiaepAcademicReportModel?.podeRegistrarRecuperacao) {
+            return global.SiaepAcademicReportModel.podeRegistrarRecuperacao(valor);
+        }
+        const parsed = parseNotaValor(valor);
+        return !parsed.vazia && parsed.valida && parsed.numero < NOTA_MINIMA_RECUPERACAO;
+    }
+
+    function calcularMediaBimestralValores(valores = [], totalAvaliacoes = null) {
+        if (global.SiaepAcademicReportModel?.calcularMediaBimestralValores) {
+            return global.SiaepAcademicReportModel.calcularMediaBimestralValores(valores, totalAvaliacoes);
+        }
+        const lista = Array.isArray(valores) ? valores : [];
+        const qtd = Number.isInteger(totalAvaliacoes) && totalAvaliacoes >= 0
+            ? totalAvaliacoes
+            : Math.ceil(lista.length / 2);
+        let possuiNotaInvalida = false;
+        const resultados = Array.from({ length: qtd }, (_, indice) => {
+            const apParsed = parseNotaValor(lista[indice * 2] ?? '');
+            const rpParsed = parseNotaValor(lista[indice * 2 + 1] ?? '');
+            if (!apParsed.valida || !rpParsed.valida) possuiNotaInvalida = true;
+            const ap = apParsed.numero;
+            const rp = rpParsed.numero;
+            if (ap === null) {
+                return { parId: `av-${indice + 1}`, ap, rp, efetiva: null, origem: '', pendente: true, memoria: 'AP ausente' };
+            }
+            const usarRecuperacao = rp !== null && rp > ap;
+            const efetiva = usarRecuperacao ? rp : ap;
+            return {
+                parId: `av-${indice + 1}`,
+                ap,
+                rp,
+                efetiva,
+                origem: usarRecuperacao ? 'RP' : 'AP',
+                pendente: false,
+                memoria: rp === null ? `${ap}` : `máx(${ap}; ${rp}) = ${efetiva}`
+            };
+        });
+        const validas = resultados.map(item => item.efetiva).filter(Number.isFinite);
+        const media = qtd > 0 && validas.length
+            ? arredondarNota(validas.reduce((total, valor) => total + valor, 0) / qtd)
+            : null;
+        const completo = qtd > 0 && resultados.every(item => !item.pendente) && !possuiNotaInvalida;
+        const ausentes = resultados.filter(item => item.pendente).length;
+        let memoria = 'Sem notas efetivas';
+        if (validas.length) {
+            const sufixos = [];
+            if (ausentes) sufixos.push(`${ausentes} nota(s) ausente(s)`);
+            if (possuiNotaInvalida) sufixos.push('há nota inválida na linha');
+            memoria = `(${validas.join(' + ')}) / ${qtd} = ${media}${sufixos.length ? ` (${sufixos.join('; ')})` : ''}`;
+        } else if (possuiNotaInvalida) {
+            memoria = 'Há nota inválida na linha';
+        }
+        return {
+            pares: resultados,
+            totalAvaliacoes: qtd,
+            media,
+            mediaOficial: completo ? media : null,
+            mediaTexto: media === null ? '—' : `${formatarNotaPreview(media)}${completo ? '' : ' *'}`,
+            completo,
+            pendencias: ausentes,
+            possuiNotaInvalida,
+            memoria
+        };
+    }
 
     function texto(valor) {
         return typeof valor === 'string' ? valor.trim() : '';
@@ -429,6 +526,9 @@
         let colunas = [];
         let titulo = `Prévia de ${TIPOS[fila.tipo] || 'fila'}`;
 
+        let detalhesMedia = null;
+        let totalAvaliacoesNotas = 0;
+
         if (fila.tipo === 'AULAS') {
             colunas = ['Turma', 'Ordem', 'Tema', 'Descrição'];
             fila.turmas.forEach(turma => linhasMatriz(fila.matrizTexto).forEach((linha, indice) => {
@@ -442,11 +542,29 @@
             }));
         } else if (fila.tipo === 'NOTAS') {
             const blocos = blocosNotas(fila.matrizTexto);
-            const maiorQuantidade = blocos.reduce((maior, bloco) => Math.max(maior, ...linhasMatriz(bloco).map(linha => linha.split('\t').length - 1)), 0);
-            colunas = ['Turma', 'Matrícula', ...Array.from({ length: maiorQuantidade }, (_, indice) => `Nota ${indice + 1}`)];
-            blocos.forEach((bloco, blocoIndice) => linhasMatriz(bloco).forEach(linha => {
-                const partes = linha.split('\t').map(texto);
-                linhas.push([fila.turmas[blocoIndice] || `Bloco ${blocoIndice + 1}`, partes[0] || '', ...partes.slice(1)]);
+            const registrosPorBloco = blocos.map(bloco => linhasMatriz(bloco).map(linha => linha.split('\t').map(texto)));
+            const maiorQuantidade = registrosPorBloco.reduce(
+                (maior, registros) => Math.max(maior, ...registros.map(linha => Math.max(0, linha.length - 1))),
+                0
+            );
+            totalAvaliacoesNotas = maiorQuantidade > 0 ? Math.ceil(maiorQuantidade / 2) : 0;
+            const totalColunasNotas = totalAvaliacoesNotas * 2;
+            const colunasNotas = [];
+            for (let indice = 0; indice < totalAvaliacoesNotas; indice += 1) {
+                colunasNotas.push(`Nota ${indice + 1}`, `Rec. ${indice + 1}`);
+            }
+            colunas = ['Turma', 'Matrícula', ...colunasNotas, 'Média'];
+            detalhesMedia = [];
+            registrosPorBloco.forEach((registros, blocoIndice) => registros.forEach(registro => {
+                const valoresNotas = Array.from({ length: totalColunasNotas }, (_, indice) => registro[indice + 1] || '');
+                const calculo = calcularMediaBimestralValores(valoresNotas, totalAvaliacoesNotas);
+                linhas.push([
+                    fila.turmas[blocoIndice] || `Bloco ${blocoIndice + 1}`,
+                    registro[0] || '',
+                    ...valoresNotas,
+                    calculo.mediaTexto
+                ]);
+                detalhesMedia.push(calculo);
             }));
         } else if (fila.tipo === 'FREQUENCIA') {
             const blocos = blocosNotas(fila.matrizTexto);
@@ -457,16 +575,23 @@
         }
 
         const totalLinhas = linhas.length;
+        const limiteAplicado = Math.max(1, limite);
+        const linhasLimitadas = linhas.slice(0, limiteAplicado);
+        const detalhesLimitados = detalhesMedia ? detalhesMedia.slice(0, limiteAplicado) : null;
         return {
             titulo,
             colunas,
-            linhas: linhas.slice(0, Math.max(1, limite)),
+            linhas: linhasLimitadas,
+            detalhesMedia: detalhesLimitados,
+            totalAvaliacoes: fila.tipo === 'NOTAS' ? totalAvaliacoesNotas : undefined,
             totalLinhas,
             truncado: totalLinhas > limite,
             erros: validar(fila),
             observacao: fila.tipo === 'FREQUENCIA'
                 ? `A data-base é ${fila.configuracao.dataInicial || 'não informada'}; as datas efetivas dependem das aulas disponíveis no SIAEP.`
-                : ''
+                : (fila.tipo === 'NOTAS'
+                    ? 'Média bimestral calculada com a mesma regra do boletim (avaliação e recuperação paralela substituindo quando maior; divisão pelo total de avaliações). Média com * é parcial.'
+                    : '')
         };
     }
 
@@ -502,16 +627,41 @@
             (maior, linhas) => Math.max(maior, ...linhas.map(linha => Math.max(0, linha.length - 1))),
             0
         );
-        const prefixo = fila.tipo === 'NOTAS' ? 'Nota' : 'Aula';
+        const ehNotas = fila.tipo === 'NOTAS';
+        const possuiLinhas = linhasPorBloco.some(registros => registros.length > 0);
+        const totalAvaliacoes = ehNotas
+            ? (maiorQuantidade > 0 ? Math.ceil(maiorQuantidade / 2) : (possuiLinhas ? 1 : 0))
+            : 0;
+        const totalColunasValor = ehNotas ? totalAvaliacoes * 2 : maiorQuantidade;
+        const colunasEditaveis = ehNotas
+            ? Array.from({ length: totalAvaliacoes }, (_, indiceAval) => ([
+                {
+                    id: `valor-${indiceAval * 2}`,
+                    rotulo: `Nota ${indiceAval + 1}`,
+                    tipoColuna: 'AVALIACAO',
+                    indiceAvaliacao: indiceAval,
+                    editavel: true,
+                    removivel: true
+                },
+                {
+                    id: `valor-${indiceAval * 2 + 1}`,
+                    rotulo: `Rec. ${indiceAval + 1}`,
+                    tipoColuna: 'RECUPERACAO',
+                    indiceAvaliacao: indiceAval,
+                    editavel: true,
+                    removivel: false
+                }
+            ])).flat()
+            : Array.from({ length: maiorQuantidade }, (_, indice) => ({
+                id: `valor-${indice}`,
+                rotulo: `Aula ${indice + 1}`,
+                editavel: true,
+                removivel: true
+            }));
         const colunas = [
             { id: 'turma', rotulo: 'Turma', editavel: false, ocultaNaTabela: true },
             { id: 'matricula', rotulo: 'Estudante', editavel: false },
-            ...Array.from({ length: maiorQuantidade }, (_, indice) => ({
-                id: `valor-${indice}`,
-                rotulo: `${prefixo} ${indice + 1}`,
-                editavel: true,
-                removivel: true
-            }))
+            ...colunasEditaveis
         ];
         const linhas = [];
         linhasPorBloco.forEach((registros, blocoIndice) => registros.forEach((registro, linhaIndice) => {
@@ -526,7 +676,7 @@
                 valores: [
                     turma,
                     nome || matricula,
-                    ...Array.from({ length: maiorQuantidade }, (_, indice) => registro[indice + 1] || '')
+                    ...Array.from({ length: totalColunasValor }, (_, indice) => registro[indice + 1] || '')
                 ]
             });
         }));
@@ -548,7 +698,9 @@
             linhas,
             editavel: true,
             limiteLinhas: MAX_LINHAS_EDICAO,
-            mensagem: 'Turma e estudante são protegidos. Células vazias continuam significando ausência de instrução. É possível adicionar ou remover linhas e colunas.'
+            mensagem: ehNotas
+                ? 'Turma e estudante são protegidos. Cada avaliação tem sua coluna de recuperação paralela ao lado (liberada para nota inferior a 6,0). A média bimestral atualiza ao vivo.'
+                : 'Turma e estudante são protegidos. Células vazias continuam significando ausência de instrução. É possível adicionar ou remover linhas e colunas.'
         };
     }
 
@@ -604,7 +756,7 @@
                     const indiceValor = indiceColuna + 2;
                     const fornecido = valores[indiceValor];
                     if (fornecido !== undefined) return texto(String(fornecido));
-                    return original ? texto(String(original.valores[indiceColuna + 1] ?? '')) : '';
+                    return original ? texto(String(original.valores[indiceValor] ?? '')) : '';
                 });
                 while (editaveis.length && !editaveis.at(-1)) editaveis.pop();
                 blocosSaida[blocoIndice].push([matriculaProtegida, ...editaveis].join('\t'));
@@ -650,6 +802,7 @@
         MAX_FILAS,
         MAX_MATRIZ,
         MAX_LINHAS_EDICAO,
+        NOTA_MINIMA_RECUPERACAO,
         TIPOS,
         TIPOS_AVALIACAO,
         DISCIPLINAS,
@@ -664,6 +817,8 @@
         gerarPreview,
         gerarEdicaoMatriz,
         aplicarEdicaoMatriz,
+        podeRegistrarRecuperacao,
+        calcularMediaBimestralValores,
         alunosElegiveis,
         compararNomes,
         carregarMatriculasSincronizadas,
