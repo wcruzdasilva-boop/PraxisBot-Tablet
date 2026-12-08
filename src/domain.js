@@ -497,6 +497,67 @@
         return (Array.isArray(blocoAvalNotas?.notas) ? blocoAvalNotas.notas : []).filter(n => ids.has(n.avaliacaoId));
     }
 
+    function boletinsDaTurmaDisciplina(blocoAvalNotas = {}, turmaId = '', disciplinaNome = '') {
+        const discAss = assinatura(disciplinaNome);
+        return (Array.isArray(blocoAvalNotas?.boletins) ? blocoAvalNotas.boletins : [])
+            .filter(item => {
+                if (!item || typeof item !== 'object') return false;
+                if (turmaId && item.turmaId !== turmaId) return false;
+                if (discAss && assinatura(item.componente || item.disciplinaId?.replace(/^disciplina-/, '')) !== discAss) return false;
+                return true;
+            });
+    }
+
+    function etapasFinaisDaTurmaDisciplina(blocoAvalNotas = {}, etapasLocais = {}, turmaId = '', disciplinaNome = '') {
+        const discAss = assinatura(disciplinaNome);
+        const discIdAlvo = discAss ? `disciplina-${discAss}` : '';
+        const mapa = new Map();
+        const mesclar = item => {
+            if (!item || typeof item !== 'object') return;
+            if (turmaId && item.turmaId && item.turmaId !== turmaId) return;
+            if (discIdAlvo && item.disciplinaId && assinatura(item.disciplinaId.replace(/^disciplina-/, '')) !== discAss) return;
+            const chave = String(item.matricula || item.alunoId || item.id || '').trim();
+            if (!chave) return;
+            const atual = mapa.get(chave);
+            const tNovo = Date.parse(String(item.atualizadoEm || '')) || 0;
+            const tAtual = Date.parse(String(atual?.atualizadoEm || '')) || 0;
+            if (!atual || tNovo >= tAtual) mapa.set(chave, item);
+        };
+        (Array.isArray(blocoAvalNotas?.etapasFinais) ? blocoAvalNotas.etapasFinais : []).forEach(mesclar);
+        const listaLocais = Array.isArray(etapasLocais)
+            ? etapasLocais
+            : (etapasLocais && typeof etapasLocais === 'object' ? Object.values(etapasLocais) : []);
+        listaLocais.forEach(mesclar);
+        return [...mapa.values()];
+    }
+
+    function localizarFilasNotasPorPeriodo(registrosFilas = [], turmaRotulo = '', disciplinaNome = '', reportModel = global.SiaepAcademicReportModel) {
+        const resultado = {};
+        if (!turmaRotulo || !disciplinaNome || !Array.isArray(registrosFilas)) return resultado;
+        const alvoTurma = assinatura(turmaRotulo);
+        const alvoDisc = assinatura(disciplinaNome);
+        const normalizarPer = reportModel?.normalizarPeriodo
+            ? reportModel.normalizarPeriodo
+            : (v => {
+                const n = assinatura(v).match(/\b([1-4])\b/)?.[1];
+                return n ? `${n}º PERIODO` : '';
+            });
+        const periodos = Array.isArray(reportModel?.PERIODOS)
+            ? reportModel.PERIODOS
+            : ['1º PERIODO', '2º PERIODO', '3º PERIODO', '4º PERIODO'];
+        const candidatas = registrosFilas
+            .filter(reg => reg && !reg.excluidoEm && reg.fila && !reg.fila.arquivadoEm && reg.fila.tipo === 'NOTAS')
+            .map(reg => ({ fila: reg.fila, atualizadoEm: reg.atualizadoEm || reg.fila.atualizadoEm || '' }))
+            .filter(({ fila }) => assinatura(fila.configuracao?.disciplina) === alvoDisc)
+            .filter(({ fila }) => (fila.turmas || []).some(t => assinatura(t) === alvoTurma))
+            .sort((a, b) => (Date.parse(b.atualizadoEm) || 0) - (Date.parse(a.atualizadoEm) || 0));
+        for (const periodo of periodos) {
+            const match = candidatas.find(({ fila }) => normalizarPer(fila.configuracao?.periodo) === periodo);
+            if (match) resultado[periodo] = match.fila;
+        }
+        return resultado;
+    }
+
     function resumoDiarioTurma({ turmaId = '', disciplinaNome = '', diarioBase = {}, blocoAulas = {}, blocoAvalNotas = {}, queueModel = global.SiaepQueueModel }) {
         const alunos = turmaId ? alunosDaTurma(diarioBase, turmaId, queueModel) : [];
         const aulas = turmaId ? aulasDaTurmaDisciplina(blocoAulas, turmaId, disciplinaNome) : [];
@@ -600,6 +661,9 @@
         resumirAvaliacaoNotas,
         avaliacoesDaTurmaDisciplinaPeriodo,
         notasDaTurmaDisciplinaPeriodo,
+        boletinsDaTurmaDisciplina,
+        etapasFinaisDaTurmaDisciplina,
+        localizarFilasNotasPorPeriodo,
         resumoDiarioTurma,
         statusExecucaoDaFila
     });

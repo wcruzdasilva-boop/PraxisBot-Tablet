@@ -9,6 +9,7 @@
     const CHAVE_IA_LOCAL = 'ia_token_local';
     const MODELO_IA_LOCAL = 'ia_modelo_local';
     const MODELOS_IA_LOCAL = 'ia_modelos_lista_local';
+    const CHAVE_ETAPAS_FINAIS_LOCAL = 'etapas_finais_local';
 
     function iniciarFase3({
         $,
@@ -71,8 +72,12 @@
                 turmaId: '',
                 disciplina: '',
                 periodo: '1º PERIODO',
+                periodoBimestral: '4º PERIODO',
                 subaba: 'aulas',
-                busca: ''
+                busca: '',
+                usarMediasRegistradas: true,
+                usarFilaNotasEmAberto: true,
+                etapasLocais: {}
             }
         };
 
@@ -103,6 +108,8 @@
             f3.ia.modelo = aiModels ? aiModels.normalizarModelo(modeloSalvo) : (modeloSalvo || 'gemini-2.5-flash');
             const listaSalva = await db.lerKv(MODELOS_IA_LOCAL, null);
             f3.ia.modelos = aiModels ? aiModels.mesclarCatalogo(listaSalva, f3.ia.modelo) : [];
+            const etapasSalvas = await db.lerKv(CHAVE_ETAPAS_FINAIS_LOCAL, {});
+            f3.diario.etapasLocais = etapasSalvas && typeof etapasSalvas === 'object' ? etapasSalvas : {};
             atualizarUiChaveIa();
         }
 
@@ -949,19 +956,196 @@
                 return;
             }
 
-            // Boletim anual.
+            // Boletim anual / Preview da Nota Final (fechados do RESUMO + em aberto + Av. final + Conselho).
+            const turmaAtual = turmas.find(t => t.id === f3.diario.turmaId) || null;
             const periodos = reportModel.PERIODOS.map(periodo => ({
                 periodo,
                 avaliacoes: domain.avaliacoesDaTurmaDisciplinaPeriodo(blocoAvalNotas(), f3.diario.turmaId, f3.diario.disciplina, periodo),
                 notas: domain.notasDaTurmaDisciplinaPeriodo(blocoAvalNotas(), f3.diario.turmaId, f3.diario.disciplina, periodo)
             }));
-            if (!periodos.some(p => p.avaliacoes.length)) {
-                content.append(el('div', { class: 'empty-box', text: `Nenhuma avaliação/nota sincronizada para ${f3.diario.disciplina}.` }));
+            const boletins = domain.boletinsDaTurmaDisciplina(blocoAvalNotas(), f3.diario.turmaId, f3.diario.disciplina);
+            const etapasFinais = domain.etapasFinaisDaTurmaDisciplina(
+                blocoAvalNotas(),
+                f3.diario.etapasLocais,
+                f3.diario.turmaId,
+                f3.diario.disciplina
+            );
+            const filasNotasPorPeriodo = domain.localizarFilasNotasPorPeriodo(
+                state.filas,
+                turmaAtual?.rotulo || '',
+                f3.diario.disciplina,
+                reportModel
+            );
+
+            const anual = typeof reportModel.calcularPreviewNotaFinal === 'function'
+                ? reportModel.calcularPreviewNotaFinal({
+                    periodos,
+                    boletins,
+                    etapasFinais,
+                    filasNotasPorPeriodo,
+                    turmaRotulo: turmaAtual?.rotulo || '',
+                    alunos,
+                    usarMediasRegistradas: f3.diario.usarMediasRegistradas,
+                    usarFilaNotasEmAberto: f3.diario.usarFilaNotasEmAberto
+                })
+                : reportModel.calcularRelatorioAnual({ periodos, alunos });
+
+            const temImportadas = Boolean(anual.possuiMediasRegistradas);
+            const dataImport = anual.ultimaImportacaoEm ? domain.formatarDataHoraBr(anual.ultimaImportacaoEm) : '';
+
+            const btnAtualizar = el('button', {
+                type: 'button',
+                class: 'btn btn-primary btn-sm',
+                text: temImportadas ? 'Atualizar média' : 'Importar / atualizar do PC',
+                onclick: async () => {
+                    if (!navigator.onLine) {
+                        return mostrarToast('Sem internet no momento. Reconecte para puxar as médias registradas do computador.', true);
+                    }
+                    btnAtualizar.disabled = true;
+                    btnAtualizar.textContent = 'Sincronizando…';
+                    try {
+                        const res = await sync.sincronizarAgora();
+                        await recarregarDoBanco();
+                        renderizarTudo();
+                        if (res?.sucesso) {
+                            const atualizados = domain.boletinsDaTurmaDisciplina(blocoAvalNotas(), f3.diario.turmaId, f3.diario.disciplina);
+                            mostrarToast(atualizados.length
+                                ? 'Médias registradas atualizadas a partir do computador.'
+                                : 'Sincronizado! Importe o RESUMO no computador (Diário local → Anual) se ainda não importou esta turma.');
+                        } else {
+                            mostrarToast(res?.erro || 'Não foi possível sincronizar agora.', true);
+                        }
+                    } finally {
+                        btnAtualizar.disabled = false;
+                    }
+                }
+            });
+
+            const btnExportCsv = el('button', {
+                type: 'button',
+                class: 'btn btn-secondary btn-sm',
+                text: 'Exportar CSV',
+                onclick: () => {
+                    if (!anual.linhas?.length) return mostrarToast('Nenhum dado anual para exportar.', true);
+                    const cab = ['Estudante', 'Matrícula', '1º Per', '2º Per', '3º Per', '4º Per', 'Média anual', 'Avaliação final', 'Conselho de classe', 'Nota Final', 'Situação'];
+                    const esc = v => {
+                        const s = String(v ?? '');
+                        return /[;"\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+                    };
+                    const linhasCsv = anual.linhas.map(l => [
+                        l.nome || '',
+                        l.matricula || '',
+                        ...l.periodos.map(p => p.media === null ? '' : reportModel.formatarNota(p.media)),
+                        l.mediaAnual === null ? '' : reportModel.formatarNota(l.mediaAnual),
+                        l.avaliacaoFinal === null ? '' : reportModel.formatarNota(l.avaliacaoFinal),
+                        l.conselhoClasse === null ? '' : reportModel.formatarNota(l.conselhoClasse),
+                        l.notaFinal === null ? '' : reportModel.formatarNota(l.notaFinal),
+                        l.situacaoRotulo || ''
+                    ]);
+                    const csv = [cab, ...linhasCsv].map(r => r.map(esc).join(';')).join('\r\n');
+                    const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `nota-final-${String(f3.diario.turmaId || 'anual').replace(/[^A-Za-z0-9_-]+/g, '-')}.csv`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                }
+            });
+
+            content.append(el('div', { class: `annual-banner${temImportadas ? '' : ' is-missing'}` }, [
+                el('div', { class: 'annual-banner-text' }, [
+                    el('strong', {
+                        text: temImportadas
+                            ? `Médias registradas do SIAEP (RESUMO de ${dataImport})`
+                            : 'Médias registradas (RESUMO do SIAEP) ainda não recebidas'
+                    }),
+                    el('p', {
+                        text: temImportadas
+                            ? 'Bimestres fechados usam a média registrada do SIAEP e o bimestre em aberto usa as notas lançadas (Diário ou Fila de Notas).'
+                            : 'Para usar as médias dos bimestres fechados do SIAEP, importe em Diário local → Anual no computador e toque em "Importar / atualizar do PC".'
+                    })
+                ]),
+                el('div', { class: 'annual-banner-actions' }, [btnAtualizar, btnExportCsv])
+            ]));
+
+            const chkReg = el('input', { type: 'checkbox' });
+            chkReg.checked = Boolean(f3.diario.usarMediasRegistradas);
+            chkReg.addEventListener('change', ev => {
+                f3.diario.usarMediasRegistradas = ev.target.checked;
+                renderizarDiario();
+            });
+            const chkFila = el('input', { type: 'checkbox' });
+            chkFila.checked = Boolean(f3.diario.usarFilaNotasEmAberto);
+            chkFila.addEventListener('change', ev => {
+                f3.diario.usarFilaNotasEmAberto = ev.target.checked;
+                renderizarDiario();
+            });
+            content.append(el('div', { class: 'annual-options' }, [
+                el('label', { class: 'check-inline' }, [chkReg, el('span', { text: 'Usar médias registradas do SIAEP (bimestres fechados)' })]),
+                el('label', { class: 'check-inline' }, [chkFila, el('span', { text: 'Aproveitar Fila de Notas no bimestre em aberto' })])
+            ]));
+
+            const kpiBox = el('div', { class: 'annual-kpis' });
+            const atualizarKpis = () => {
+                kpiBox.replaceChildren();
+                const r = { total: anual.linhas.length, aprovados: 0, af: 0, cc: 0, reprovados: 0, andamento: 0 };
+                for (const item of anual.linhas) {
+                    if (['APROVADO', 'APROVADO_AF', 'APROVADO_CC'].includes(item.situacao)) r.aprovados++;
+                    else if (item.situacao === 'AVALIACAO_FINAL') r.af++;
+                    else if (item.situacao === 'CONSELHO_CLASSE') r.cc++;
+                    else if (item.situacao === 'REPROVADO') r.reprovados++;
+                    else r.andamento++;
+                }
+                const itens = [
+                    { t: 'Total', v: r.total, c: '' },
+                    { t: 'Aprovados', v: r.aprovados, c: 'is-safe' },
+                    { t: 'Av. final', v: r.af, c: r.af ? 'is-warning' : '' },
+                    { t: 'Conselho', v: r.cc, c: r.cc ? 'is-warning' : '' },
+                    { t: 'Reprovados', v: r.reprovados, c: r.reprovados ? 'is-danger' : '' },
+                    { t: 'Em andamento', v: r.andamento, c: '' }
+                ];
+                itens.forEach(it => {
+                    kpiBox.append(el('span', { class: `annual-kpi${it.c ? ` ${it.c}` : ''}` }, [
+                        document.createTextNode(`${it.t}: `),
+                        el('strong', { text: String(it.v) })
+                    ]));
+                });
+            };
+            atualizarKpis();
+            content.append(kpiBox);
+
+            const linhas = anual.linhas.filter(l => !busca || domain.assinatura(`${l.nome} ${l.matricula}`).includes(busca));
+            if (!linhas.length) {
+                content.append(el('div', { class: 'empty-box', text: `Nenhum estudante encontrado para ${f3.diario.disciplina}.` }));
                 return;
             }
-            const anual = reportModel.calcularRelatorioAnual({ periodos, alunos });
-            const linhas = anual.linhas.filter(l => !busca || domain.assinatura(`${l.nome} ${l.matricula}`).includes(busca));
+
             content.append(el('p', { class: 'muted-text', text: anual.aviso }));
+
+            const disciplinaIdAtual = `disciplina-${domain.assinatura(f3.diario.disciplina)}`;
+            const salvarEtapaLocal = linha => {
+                const chave = `${f3.diario.turmaId}|${disciplinaIdAtual}|${linha.matricula || linha.alunoId}`;
+                f3.diario.etapasLocais[chave] = {
+                    id: chave,
+                    turmaId: f3.diario.turmaId,
+                    disciplinaId: disciplinaIdAtual,
+                    alunoId: linha.alunoId,
+                    matricula: linha.matricula,
+                    avaliacaoFinal: linha.avaliacaoFinal,
+                    conselhoClasse: linha.conselhoClasse,
+                    atualizadoEm: new Date().toISOString()
+                };
+                db.gravarKv(CHAVE_ETAPAS_FINAIS_LOCAL, f3.diario.etapasLocais).catch(() => {});
+            };
+
+            const rotuloOrigem = origem => {
+                if (origem === 'REGISTRADA') return { texto: 'Fechado', classe: '' };
+                if (origem === 'DIARIO_LOCAL') return { texto: 'Em aberto', classe: 'is-open' };
+                if (origem === 'FILA_NOTAS') return { texto: 'Fila', classe: 'is-queue' };
+                return { texto: '', classe: '' };
+            };
+
             const wrap = el('div', { class: 'table-wrap' });
             const headRow = el('tr', {}, [
                 el('th', { text: 'Estudante' }),
@@ -969,20 +1153,96 @@
                 el('th', { text: '2º Per.' }),
                 el('th', { text: '3º Per.' }),
                 el('th', { text: '4º Per.' }),
-                el('th', { text: 'Média anual' })
+                el('th', { text: 'Média anual' }),
+                el('th', { text: 'Av. final' }),
+                el('th', { text: 'Conselho' }),
+                el('th', { text: 'Nota Final' }),
+                el('th', { text: 'Situação' })
             ]);
             const tbody = el('tbody');
             for (const l of linhas) {
-                const mediaFinal = l.completo
-                    ? String(l.mediaAnual).replace('.', ',')
-                    : (l.mediaParcial !== null ? `${String(l.mediaParcial).replace('.', ',')}*` : '—');
+                const mediaAnualTxt = l.mediaAnual !== null
+                    ? `${reportModel.formatarNota(l.mediaAnual)}${l.possuiBimestreParcial ? ' *' : ''}`
+                    : (l.mediaParcial !== null ? `${reportModel.formatarNota(l.mediaParcial)} *` : '—');
+
+                const inputAf = el('input', {
+                    type: 'text',
+                    inputmode: 'decimal',
+                    class: 'annual-input',
+                    maxlength: '5',
+                    placeholder: '—',
+                    value: l.avaliacaoFinal === null ? '' : reportModel.formatarNota(l.avaliacaoFinal),
+                    'aria-label': `Avaliação final de ${l.nome}`
+                });
+                const inputCc = el('input', {
+                    type: 'text',
+                    inputmode: 'decimal',
+                    class: 'annual-input',
+                    maxlength: '5',
+                    placeholder: '—',
+                    value: l.conselhoClasse === null ? '' : reportModel.formatarNota(l.conselhoClasse),
+                    'aria-label': `Conselho de classe de ${l.nome}`
+                });
+                const pillFinal = el('span', { class: 'annual-final-pill' });
+                const pillSit = el('span', { class: 'badge badge-neutral' });
+
+                const sincronizarLinhaAnual = persistir => {
+                    const pAf = reportModel.parseNotaValor(inputAf.value.trim());
+                    const pCc = reportModel.parseNotaValor(inputCc.value.trim());
+                    inputAf.classList.toggle('is-invalid', !pAf.valida);
+                    inputCc.classList.toggle('is-invalid', !pCc.valida);
+                    const calc = reportModel.calcularEtapasFinaisAluno({
+                        mediaAnual: l.mediaAnual,
+                        avaliacaoFinal: pAf.valida ? pAf.numero : null,
+                        conselhoClasse: pCc.valida ? pCc.numero : null
+                    });
+                    l.avaliacaoFinal = pAf.valida ? pAf.numero : null;
+                    l.conselhoClasse = pCc.valida ? pCc.numero : null;
+                    l.notaFinal = calc.notaFinal;
+                    l.situacao = calc.situacao;
+                    l.situacaoRotulo = calc.situacaoRotulo;
+                    l.situacaoNivel = calc.situacaoNivel;
+                    inputAf.disabled = !calc.elegivelAvaliacaoFinal;
+                    inputCc.disabled = !calc.elegivelConselhoClasse;
+                    pillFinal.className = `annual-final-pill${calc.situacaoNivel !== 'neutral' ? ` is-${calc.situacaoNivel}` : ''}`;
+                    pillFinal.textContent = calc.notaFinal === null ? '—' : reportModel.formatarNota(calc.notaFinal);
+                    const badgeClass = calc.situacaoNivel === 'safe' ? 'badge-success'
+                        : calc.situacaoNivel === 'warning' ? 'badge-warning'
+                            : calc.situacaoNivel === 'danger' ? 'badge-danger' : 'badge-neutral';
+                    pillSit.className = `badge ${badgeClass}`;
+                    pillSit.textContent = calc.situacaoRotulo;
+                    if (persistir && pAf.valida && pCc.valida) {
+                        atualizarKpis();
+                        salvarEtapaLocal(l);
+                    }
+                };
+                inputAf.addEventListener('input', () => sincronizarLinhaAnual(true));
+                inputCc.addEventListener('input', () => sincronizarLinhaAnual(true));
+                sincronizarLinhaAnual(false);
+
                 tbody.append(el('tr', {}, [
-                    el('td', { text: l.nome }),
-                    ...l.periodos.map(p => el('td', {
-                        class: p.media === null ? 'cell-pending' : '',
-                        text: p.media === null ? '—' : `${String(p.media).replace('.', ',')}${p.completa ? '' : '*'}`
-                    })),
-                    el('td', { class: 'cell-bold', text: mediaFinal })
+                    el('td', {}, [
+                        el('strong', { text: l.nome }),
+                        l.situacaoAluno ? el('span', { class: 'annual-source-tag', text: l.situacaoAluno }) : null
+                    ]),
+                    ...l.periodos.map(p => {
+                        const tag = rotuloOrigem(p.origem);
+                        const cls = p.media === null ? 'cell-pending' : (p.media < 6 ? 'cell-low' : '');
+                        return el('td', { class: cls }, [
+                            el('span', { text: p.media === null ? '—' : `${reportModel.formatarNota(p.media)}${p.completa ? '' : ' *'}` }),
+                            tag.texto ? el('span', { class: `annual-source-tag${tag.classe ? ` ${tag.classe}` : ''}`, text: tag.texto }) : null
+                        ]);
+                    }),
+                    el('td', { class: `cell-bold${l.mediaAnual !== null && l.mediaAnual < 6 ? ' cell-low' : ''}` }, [
+                        el('span', { text: mediaAnualTxt }),
+                        l.mediaAnual === null && l.periodosComNota > 0
+                            ? el('span', { class: 'annual-source-tag', text: `${l.periodosComNota}/4 bim.` })
+                            : (l.possuiBimestreAberto ? el('span', { class: 'annual-source-tag is-open', text: 'Preview' }) : null)
+                    ]),
+                    el('td', {}, [inputAf]),
+                    el('td', {}, [inputCc]),
+                    el('td', {}, [pillFinal]),
+                    el('td', {}, [pillSit])
                 ]));
             }
             wrap.append(el('table', { class: 'diary-table' }, [el('thead', {}, [headRow]), tbody]));
@@ -996,11 +1256,28 @@
             renderizarDiario();
         });
         $('diario-disciplina').addEventListener('change', ev => { f3.diario.disciplina = ev.target.value; renderizarDiario(); });
-        $('diario-periodo').addEventListener('change', ev => { f3.diario.periodo = ev.target.value; renderizarDiario(); });
+        $('diario-periodo').addEventListener('change', ev => {
+            const valor = ev.target.value;
+            f3.diario.periodo = valor;
+            if (valor === 'ANUAL') {
+                f3.diario.subaba = 'anual';
+            } else {
+                f3.diario.periodoBimestral = valor;
+                if (f3.diario.subaba === 'anual') f3.diario.subaba = 'bimestral';
+            }
+            renderizarDiario();
+        });
         $('diario-search').addEventListener('input', ev => { f3.diario.busca = ev.target.value; renderizarDiario(); });
         document.querySelectorAll('[data-diario-tab]').forEach(btn => {
             btn.addEventListener('click', () => {
-                f3.diario.subaba = btn.dataset.diarioTab;
+                const tab = btn.dataset.diarioTab;
+                f3.diario.subaba = tab;
+                if (tab === 'anual') {
+                    if (f3.diario.periodo !== 'ANUAL') f3.diario.periodoBimestral = f3.diario.periodo;
+                    f3.diario.periodo = 'ANUAL';
+                } else if (f3.diario.periodo === 'ANUAL') {
+                    f3.diario.periodo = f3.diario.periodoBimestral || '4º PERIODO';
+                }
                 renderizarDiario();
             });
         });
